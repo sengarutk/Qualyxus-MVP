@@ -250,7 +250,8 @@ On a plant box, without Docker (as root; systemd services, its own account, heal
 deploy/install.sh
 ```
 
-With Docker: `docker compose up -d`. On a Jetson build with `--target jetson` (written, not yet run on one).
+With Docker: `docker compose up -d`. The GPU inside a container needs the NVIDIA Container Toolkit on the host
+(`nvidia-ctk runtime configure --runtime=docker`); without it the runtime refuses to start rather than run slowly. On a Jetson: `docker build -f Dockerfile.jetson -t qualyxus .` (written, not yet run on one).
 
 ## Tests
 

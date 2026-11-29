@@ -65,8 +65,8 @@ Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test
 | ~~B23~~ fixed | One 95 °C reading latches EMERGENCY: all cameras stop until restart. No confirmation, no recovery. | P | `resource_monitor` | S |
 | ~~B24~~ fixed | Corrections advise raising hold pressure when the alarm says the check ring is worn, which hides the wear. Old suggestions stay open and contradict newer ones. | C | `prescriptions.py` | M |
 | ~~B25~~ fixed | Modbus reads one signal per request (10 round trips per sample); 20 Hz needs under 5 ms each. Use block reads. One failed register drops the whole sample and reconnects. | C | `ModbusCycleSource` | M |
-| B26 | **Docker image cannot run on a Jetson:** x86 CUDA wheels on an x86-style base. The image has never been built to completion. | C | `Dockerfile`, `requirements.txt` | L |
-| B27 | Python 3.10 reached end of life in October 2026. 48 advisories in pillow (42), tornado (4) and filelock (2); this scan could not check the CUDA builds of torch, where about 20 were found earlier. | P | `requirements.txt` | L |
+| B26 partly | **Docker image cannot run on a Jetson:** x86 CUDA wheels on an x86-style base. The image has never been built to completion. | C | `Dockerfile`, `requirements.txt` | L |
+| ~~B27~~ fixed | Python 3.10 reached end of life in October 2026. 48 advisories in pillow (42), tornado (4) and filelock (2); this scan could not check the CUDA builds of torch, where about 20 were found earlier. | P | `requirements.txt` | L |
 | ~~B28~~ fixed | OPC UA has no security policy, certificates or login wiring; bad-quality values are not handled. | C | `sources.py` | M |
 | ~~B29~~ fixed | RTSP open and read have no timeout, so a hung stream can hold a thread and the camera. | C | `_open_camera` | S |
 | ~~B30~~ fixed | All six views are inspected one after another on one thread, not batched: about 170 ms per part before audit writes. | C | `inspection_executor` | M |
@@ -167,6 +167,8 @@ Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test
 ## Limits that remain after stage 4
 
 - **D8, D11:** the software warns when the audit key is on the log's disk, and creates files for its own account only. Separate storage and disk encryption are for whoever installs the box.
+- **B26:** the PC image builds (12 GB) and runs the six-view station on its CPU: healthy, 24 parts judged correctly, audit trail intact, clean stop in 2 s, files private to the service account. Its GPU was not tried, because this laptop's Docker has no NVIDIA Container Toolkit. `Dockerfile.jetson` is written but has never been built or run on a Jetson.
+- **B27:** Python 3.12, all requirements pinned with hashes; pip-audit finds no known vulnerabilities (torch and torchvision cannot be checked against PyPI).
 - **E10:** shared services are reset between tests, but are still process-wide.
 - **E1:** 90 minutes on the laptop GPU, simulated: 879 parts, every machine cycle but the one in progress got one verdict, none not inspected, no demo defect passed, audit intact, no errors. Memory rose 33 MB an hour after warm-up (1.92 to 1.93 GB over the last 50 minutes); threads and files constant. It also showed 1.8 GB an hour of saved images: raw frames are now off by default and evidence images have a 20 GB limit. A run of days has not been done.
 - **E14:** a property of the development laptop.
