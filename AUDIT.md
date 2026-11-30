@@ -4,6 +4,7 @@ Commit `0d06b82`. Nothing was changed during this audit. Stage 1 (marked fixed) 
 Stage 2 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test_true_numbers.py`.
 Stage 4 (marked fixed or partly) was done on 2026-11-25; its tests are in `tests/test_platform.py`. The audit's probe script was replaced by the four test files and removed.
 Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test_real_camera.py`. A11 also needs the plant's PLC program to copy the sequence register to the acknowledge register.
+Stage 6 (C9 to C12, C16, and follow-ups to C3, C8, F1, F2) was done on 2026-11-30 and 2026-12-01: everything that can be done without hardware or a plant. Tests in `tests/test_products.py`, `test_reports.py`, `test_part_code.py`, `test_checks.py`, `test_verification.py` and `test_station.py`.
 Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/benchmark_stage5.md`, tests in `tests/test_learning.py` and `tests/test_vision_and_platform.py`.
 
 **Evidence labels**
@@ -84,14 +85,14 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 | C6 | No FOCAS, MTConnect, Siemens S7, EtherNet/IP or PROFINET; no accelerometer; 20 Hz only. | C | L, HW |
 | C7 | Never run on a real PLC, Jetson, camera or line. No run longer than minutes. | C | HW |
 | C8 partly | Several hundred good parts needed, plus 600 or more to calibrate six views. Competitors claim 20 to 30. *Measured: about 100 for the false-reject target, several hundred for the full catch rate; PatchCore now trains and calibrates on all of them.* | P | L |
-| C9 | No operator screens for changeover, training, calibration, review or approving a model; all command line. `set_recipe` has no caller. | C | L |
-| C10 | No part-code reading (barcode, DataMatrix), so part identity is inferred from time. | C | M |
-| C11 | No measurement or gauging, and no logical checks (count, presence, position). | J | L |
-| C12 | No gauge study (MSA), limit samples or daily check-part routine, which IATF 16949 plants expect. | J | M |
+| C9 partly | No operator screens for changeover, training, calibration, review or approving a model; all command line. `set_recipe` has no caller. *Products tab: changeover, collecting good parts per view, training on the station, promoting; approved retraining now runs by itself. Recalibration on the line's own parts is a console job too; taught images that look unlike the rest are flagged for a person to check.* | C | L |
+| ~~C10~~ fixed | No part-code reading (barcode, DataMatrix), so part identity is inferred from time. *A camera with `read_code` reads DataMatrix, QR, Code 128 and others (zxing-cpp) from the inspected image; the code goes with the verdict into the audit trail, exports and MES, a part is found by its code, and a missing, invalid or repeated code can reject the part. Tested on generated codes on rendered parts, not on real marked parts.* | C | M |
+| C11 partly | No measurement or gauging, and no logical checks (count, presence, position). *Rule checks per product and view: presence, count, position, caliper measurement and template match, with areas that follow the part; any failure rejects the part by name; every value is kept, summarised with Cpk and exported. Lengths are in mm only once a scale is set (C13); no OCR.* | J | L |
+| ~~C12~~ fixed | No gauge study (MSA), limit samples or daily check-part routine, which IATF 16949 plants expect. *Check-part runs of good parts and limit samples (critical alarm when a limit sample passes, warning when due) and an attribute gauge study (repeatability, effectiveness, miss and false-alarm rates, kappa, AIAG limits, printable), run from the console and recorded in the audit trail. Not yet tried with real parts and appraisers.* | J | M |
 | C13 | Pixel sizes are not calibrated to mm, so "smallest defect" cannot be stated. | C | M, HW |
 | ~~C14~~ fixed | Defect naming is unused: everything shows as "Anomaly". | C | M |
 | ~~C15~~ fixed | Reviewed parts are not fed back automatically; a command must be run. | C | M |
-| C16 | No SPC export, shift report, MES or ERP link. Compliance reports exist but nothing calls them and they are untested. | C | M |
+| C16 partly | No SPC export, shift report, MES or ERP link. Compliance reports exist but nothing calls them and they are untested. *Shift report (printable, kept for every finished shift), parts and machine-cycle CSV, every part's result pushed to an MES (signed, none lost while it is down) or pulled by token. Not yet: Q-DAS DFQ, OPC UA or MQTT results for MES.* | C | M |
 | C17 | No Jetson or TensorRT build, and no benchmark. | C | L, HW |
 | C18 | Mechanical design not reviewed: no CAD in the repo. | C | HW |
 
@@ -134,7 +135,7 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 
 | # | Fault | Evidence | Effort |
 |---|---|---|---|
-| F1 partly | 53% coverage; 32% on `camera_manager`, 17% on `event_logger`, 14% on `disk_monitor` and `mqtt_bridge`, 0% on `healthcheck` and `bundle`. | P | L |
+| F1 partly | 53% coverage (71% after stage 6, with a test that runs the whole station); 32% on `camera_manager`, 17% on `event_logger`, 14% on `disk_monitor` and `mqtt_bridge`, 0% on `healthcheck` and `bundle`. | P | L |
 | F2 partly | `camera_manager.py` is over 1,800 lines; `_inspect_part` has complexity 61, `_render_operations` 82. | P | L |
 | ~~F3~~ fixed | 41 places ignore errors silently. | P | M |
 | ~~F4~~ fixed | Unused code: old YOLO tools, RCA and compliance generators, `infer_live`, `tracker`, `action_verifier`, `outcome_evaluator`, federated learning, Triton kernels. Delete or finish. | P | M |
@@ -186,8 +187,10 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 - **C3, Dinomaly on small products:** it calibrates on a fifth of the good images, 10 to 63 on MVTec, too few for 1%. Carpet: every defect separated from every good part, yet 4 of 28 good parts rejected. Validation still picks it in 19 of 21 categories, because it ranks best.
 - **C3, choice by validation** missed once: on screw it picked PatchCore (0.18 caught) over Dinomaly (0.87).
 - **C3, hardest products:** macaroni (0.31 held out, 0.04 in development) and screw. Tiles with leave-one-out were not tested: they need about 9 GB of RAM at peak, more than the laptop has. Ensembles not run.
+- **C8, flagging unusual images:** training now lists taught images that look unlike the rest. Taking them out is no cure for too few: on pcb1, 25 images caught 0% with them and 80% without, but then rejected 20% of good parts (50 images: 4% and 0% against 72% and 13%). They are flagged so a person checks each was a good part.
 - **C8:** 10 to 25 good parts is not usable (31% good parts rejected on candle, or nothing caught when one unusual good image sets the threshold). Below 99 images 1% cannot be promised. "20 to 30 parts" must not be claimed. An unusual training image should be flagged for a person to check.
 - **C4:** on the simulator, one cycle ahead: 33 of 125 defect episodes flagged by the product, 53 by a 10-cycle look-ahead model, 68 by the simulator's own defect probability (the ceiling), at 5% of quiet cycles flagged. The look-ahead model gave no gain in the closed loop and broke its alarm budget, so it is not used. Simulation only.
+- **F1, F2 (stage 6):** a station test runs capture threads, the simulated machine, part detection, real models, PLC heartbeat, audit chain, teaching and a clean stop together. The console's routes are split by area (create_app complexity 80 to 26). Still over 20: the capture loop (24), the event logger's transaction (34), the dataset tool and the resource monitor's policy.
 - **C14, C15:** reviews are taken up every 10 minutes: each becomes an audit for the process model, a named defect becomes an example for its product, and with 5 examples each of two types a naming model is trained and offered as a shadow for a person to promote. Escapes raise a critical alarm. Retraining the pass/fail model still needs a person's approval. Not yet used by a real operator.
 
 ## What held up
@@ -204,6 +207,7 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 3. **Stage 3: ready for a real camera** (A1, A8, B10, B14 to B17, B25, B28 to B30, C1): about two weeks.
 4. **Stage 4: platform** (B26, B27, D, E, F): about two weeks.
 5. **Stage 5: AI strength** (C2 to C4, C8, C14, C15): done 2026-11-30; C3, C4 and C8 improved and measured, not solved.
-6. **With funding or hardware** (C5 to C7, C13, C17, C18).
+6. **Stage 6: what the software can do without hardware** (C9 to C12, C16): done 2026-12-01.
+7. **With funding or hardware** (C5 to C7, C13, C17, C18).
 
 No audit finds everything. These are the faults found with the methods above; real hardware will reveal more.

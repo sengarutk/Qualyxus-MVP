@@ -20,15 +20,19 @@ class Permission(str, Enum):
     REVIEW_PARTS = "review_parts"        # say whether a sampled part was really good
     CLOSE_ACTIONS = "close_actions"
     APPROVE_ACTIONS = "approve_actions"
-    MANAGE_MODELS = "manage_models"      # promote, roll back, approve retraining
+    MANAGE_MODELS = "manage_models"      # promote, roll back, approve retraining, teach and train products
+    CHANGE_PRODUCT = "change_product"    # switch the line to another product (changeover)
+    RUN_CHECKS = "run_checks"            # run the check parts through the station
 
 
 _P = Permission
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
-    Role.OPERATOR: frozenset({_P.VIEW}),
-    Role.MAINTENANCE: frozenset({_P.VIEW, _P.CLOSE_ACTIONS}),
-    Role.QA: frozenset({_P.VIEW, _P.REVIEW_PARTS, _P.CLOSE_ACTIONS, _P.APPROVE_ACTIONS, _P.MANAGE_MODELS}),
-    Role.MANAGER: frozenset({_P.VIEW, _P.REVIEW_PARTS, _P.CLOSE_ACTIONS, _P.APPROVE_ACTIONS, _P.MANAGE_MODELS}),
+    Role.OPERATOR: frozenset({_P.VIEW, _P.RUN_CHECKS}),
+    Role.MAINTENANCE: frozenset({_P.VIEW, _P.CLOSE_ACTIONS, _P.CHANGE_PRODUCT, _P.RUN_CHECKS}),
+    Role.QA: frozenset({_P.VIEW, _P.REVIEW_PARTS, _P.CLOSE_ACTIONS, _P.APPROVE_ACTIONS, _P.MANAGE_MODELS,
+                        _P.CHANGE_PRODUCT, _P.RUN_CHECKS}),
+    Role.MANAGER: frozenset({_P.VIEW, _P.REVIEW_PARTS, _P.CLOSE_ACTIONS, _P.APPROVE_ACTIONS, _P.MANAGE_MODELS,
+                             _P.CHANGE_PRODUCT, _P.RUN_CHECKS}),
 }
 
 

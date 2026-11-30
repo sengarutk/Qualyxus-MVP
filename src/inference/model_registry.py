@@ -445,6 +445,43 @@ def _retrain(reg: VisionModelRegistry, request_id: str, args) -> dict[str, Any]:
     return result
 
 
+def _recalibrate(reg: VisionModelRegistry, recipe: str, args) -> dict[str, Any]:
+    """The active model's threshold set again on the line's own recent good parts, as a shadow.
+
+    For when the line has moved (new material lot, lighting, wear) and good parts score higher
+    than the ones the model was calibrated on: the weights stay, the threshold follows the
+    line. The sample is the pool's unbiased one, with the uncertain parts judged by people.
+    """
+    from src.inference.anomaly.calibration import min_holdout
+    from src.inference.anomaly.recalibrate import recalibrate
+    from src.inference.anomaly.registry import load_detector
+    from src.inference.good_pool import GoodPartPool
+
+    active = reg.resolve(recipe, "anomaly")["active"]
+    if active is None:
+        raise ValueError(f"{recipe} has no active model to recalibrate")
+    settings = _retrain_settings(reg, recipe, args)
+    images, waiting = GoodPartPool(args.pool_dir, recipe).calibration_set(_review_labels(args.review_dir))
+    if waiting:
+        raise ValueError(f"{waiting} sampled {recipe} parts still need a person's pass/fail in the review queue")
+    needed = min_holdout(settings["part_frr"] / settings["views"], args.confidence)
+    if len(images) < needed:
+        raise ValueError(f"only {len(images)} line parts sampled for {recipe}; {needed} are needed for "
+                         f"{settings['part_frr']:.2%} false rejects per part over {settings['views']} view(s)")
+    detector = load_detector(active)
+    before, trained = float(detector.threshold), dict(detector.calibration or {})
+    calibration = recalibrate(detector, images, part_frr=settings["part_frr"], n_views=settings["views"],
+                              confidence=args.confidence)
+    detector.calibration.update({k: v for k, v in trained.items() if k not in detector.calibration})
+    detector.calibration["recalibrated_on"] = f"{len(images)} line parts"
+    out = Path(args.work_dir) / f"{recipe}_recalibrated_{int(time.time())}.pt"
+    detector.save(out)
+    version = reg.register(recipe, "anomaly", out, shadow=True, by=args.by, source="recalibrate",
+                           metrics={"calibration": calibration, "threshold_before": before},
+                           notes=f"threshold {before:.4g} -> {detector.threshold:.4g} on {len(images)} line parts")
+    return {"version": version, "images": len(images), "threshold_before": before, "threshold": detector.threshold}
+
+
 def _as_person(args) -> None:
     """Changing what judges parts needs a signed-in person, and goes into the audit trail first."""
     from src.config.config import Config
@@ -502,6 +539,18 @@ def main(argv=None) -> Any:
         p.add_argument("request_id")
         p.add_argument("--by", required=True)
         p.add_argument("--note", default="")
+    p = sub.add_parser("recalibrate")
+    p.add_argument("recipe")
+    p.add_argument("--by", required=True)
+    p.add_argument("--pool-dir", default="data/good_pool")
+    p.add_argument("--review-dir", default="data/review")
+    p.add_argument("--confidence", type=float, default=0.9)
+    p.add_argument("--views", type=int, default=None)
+    p.add_argument("--part-frr", type=float, default=None)
+    p.add_argument("--base-model", default=None)
+    p.add_argument("--register", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--tiles", default=None)
+    p.add_argument("--work-dir", default="models/anomaly/recalibrated")
     p = sub.add_parser("retrain")
     p.add_argument("request_id")
     p.add_argument("--candidate", default="patchcore_dinov2_s")
@@ -545,6 +594,8 @@ def main(argv=None) -> Any:
         out = reg.requests()
     elif args.cmd in ("approve", "reject"):
         out = reg.decide(args.request_id, approve=args.cmd == "approve", by=args.by, note=args.note)
+    elif args.cmd == "recalibrate":
+        out = _recalibrate(reg, args.recipe, args)
     else:
         out = _retrain(reg, args.request_id, args)
     print(json.dumps(out, indent=2, default=str))

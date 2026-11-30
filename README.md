@@ -167,7 +167,17 @@ python scripts/benchmark_suite.py --visa <visa_root> --dev-only --shots 10,25,50
 python -m src.inference.anomaly.benchmark --visa <visa_root> --categories pcb1,capsules --validation --select
 ```
 
-Train the anomaly model on images of **good** parts only:
+**Setting up a product in the console** (Products tab): run the new product (its parts are
+"not inspected" until it has a model), collect its good parts as they pass, each camera view
+separately, or add images from files; train on the station (one job at a time, low priority,
+capped GPU memory, beside the live inspection); check the shadow model and promote it, and
+inspection starts with the next part. Every step is in the audit trail. Approved retraining
+requests run by themselves. Training first lists taught images that look unlike the others,
+for a person to check each was a good part; and when the line has moved (new lot, lighting),
+**Recalibrate on line parts** sets the reject limit again on an unbiased sample of the line's
+own recent good parts, as a shadow to promote.
+
+Or from the command line, train the anomaly model on images of **good** parts only:
 
 ```bash
 python -m src.inference.anomaly.benchmark --good-dir data/raw/<recipe>/images --select --save-best models/anomaly/<recipe>.pt
@@ -181,6 +191,48 @@ Supervised segmentation and typing, once labelled defects exist:
 python -m src.inference.segmentation.train --data data/processed/active_recipe.yaml --out models/segmentation/<recipe>
 python -m src.inference.defect_typing --crops data/labels/defect_crops --out models/typing/<recipe>.joblib
 ```
+
+### Proving the inspection works
+
+- **Check parts**: good parts and limit samples in `check_parts.masters`, run from the console
+  (Quality tab) every `every_h` hours. A limit sample that passes raises a critical alarm until
+  a run passes; a run that is due raises a warning. Operators may start a run.
+- **Attribute gauge study** (MSA, attribute agreement as in AIAG MSA 4th ed.): 30 to 50 parts
+  with known verdicts, each judged 2 to 5 times; repeatability, effectiveness, miss rate,
+  false-alarm rate and kappa against the usual limits, with confidence intervals, printable.
+- Samples with a part code are matched by it; others in order, so nothing else may pass the
+  cameras during a run. Every start and result is in the audit trail.
+
+### Rule checks
+
+Beside the good-parts model, `inspection.checks` sets what the drawing says, per product and
+camera view: **presence** (a clip is there), **count** (four holes), **position** (the part is
+seated), **measure** (a caliper across an area, in mm with `mm_per_px`) and **match** (a label
+like the taught one). With `reference_pose` each image is turned and shifted to the part's
+taught position first, so areas stay on their features. Any failed check rejects the part,
+named after the check; every value is kept, shown with Cpk in the Quality tab and the shift
+report, and exported. `python -m src.inference.checks --recipe <r> --image part.png` tries
+them on an image; `--cut-template` cuts a match template.
+
+### Part codes
+
+A camera with `read_code: true` reads the part's own code (DataMatrix, QR, Code 128, EAN and
+more, with zxing-cpp) from the image it inspects; `inspection.part_code` sets the formats, the
+region to search (fast on 12 MP frames), the pattern a valid code has and whether a missing,
+invalid or repeated code rejects the part. The code is kept with the verdict, in the audit
+trail, the exports and what goes to the MES, and the console finds a part by its code.
+
+### Reports and plant systems
+
+- **Shift report**: parts, first-pass yield, rejects by defect and view, hour by hour, process
+  signals (beyond 3σ of healthy, Cpk where spec limits are set), machine health, what people
+  changed and the audit trail's state. Printable from the console (Quality tab); each finished
+  shift's report is kept in `data/reports/shifts/` (shifts in `reports.shifts`).
+- **Exports**: one row per part, one row per machine cycle, as CSV with local times and offset.
+- **MES / ERP**: every part's result is POSTed to `mes.url` (HTTPS, bearer token, HMAC-signed
+  body), in order, and none are lost while the receiver is down; a console alarm shows when it
+  falls behind. An MES can also pull `/export/parts.csv` and `/api/report/shift` with the
+  console's read token (`QUALYXUS_API_TOKEN`).
 
 ### Model operations
 

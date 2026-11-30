@@ -58,6 +58,7 @@ class InspectionRecord:
     pos_y: float | None = None
     pos_angle: float | None = None    # degrees
     cavity: int = 0
+    part_code: str | None = None      # what is written on the part (DataMatrix, QR...), when a camera reads it
 
 
 @dataclass

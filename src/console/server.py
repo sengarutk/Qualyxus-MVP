@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
 from src.console.actions import ActionError, ConsoleActions
 from src.console.data import ConsoleData
+from src.console.routes import Context, add_product_routes, add_report_routes, add_verification_routes
 from src.operations.auth import SESSION_S, UserStore
 from src.operations.rbac import Permission, permissions_of
 from src.system.tls import check_exposure
@@ -33,6 +34,7 @@ STATIC = Path(__file__).parent / "static"
 _SAFE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _IMAGE = re.compile(r"^[A-Za-z0-9_-]+(\.heat)?\.jpg$")
 COOKIE = "qx_session"
+MAX_REQUEST_BYTES = 40 * 1024 * 1024     # image uploads are base64: 25 MB of pictures
 
 
 class Sessions:
@@ -97,6 +99,13 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
+        try:
+            size = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            size = MAX_REQUEST_BYTES + 1
+        if size > MAX_REQUEST_BYTES or (request.method == "POST" and "content-length" not in request.headers
+                                        and request.headers.get("transfer-encoding")):
+            return JSONResponse({"detail": "Too large: send fewer images at a time"}, status_code=413)
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; "
                                                        "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
@@ -158,6 +167,15 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
         response.delete_cookie(COOKIE)
         return response
 
+    ctx = Context(cfg, data, actions, api, may, done, found)
+    for add in (_add_read_routes, _add_change_routes, add_report_routes, add_verification_routes, add_product_routes):
+        add(app, ctx)
+    return app
+
+
+def _add_read_routes(app: FastAPI, ctx: Context) -> None:
+    """What anyone signed in (or the read token) may see."""
+    data, actions, api, may, done, found = ctx.data, ctx.actions, ctx.api, ctx.may, ctx.done, ctx.found  # noqa: F841
     # ----------------------------------------------------------------- read
     @app.get("/img/{folder}/{name}", dependencies=api)
     def image(folder: str, name: str):
@@ -184,6 +202,10 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
     @app.get("/api/part/{cycle_id}", dependencies=api)
     def part(cycle_id: str, cavity: int = 0):
         return found(data.part_detail(cycle_id, cavity))
+
+    @app.get("/api/find", dependencies=api)
+    def find(code: str):
+        return found(data.find_code(code))
 
     @app.get("/api/spc", dependencies=api)
     def spc(signal: str = "hold_pressure.active_median", machine: str | None = None):
@@ -213,6 +235,10 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
     def metrics():
         return PlainTextResponse(data.metrics(), media_type="text/plain; version=0.0.4")
 
+
+def _add_change_routes(app: FastAPI, ctx: Context) -> None:
+    """Changes a signed-in person makes, each checked against their role and recorded."""
+    data, actions, api, may, done, found = ctx.data, ctx.actions, ctx.api, ctx.may, ctx.done, ctx.found  # noqa: F841
     # --------------------------------------------------------------- change
     @app.post("/api/actions/{action_id}/{step}")
     def action(action_id: str, step: str, request: Request, body: dict = Body(default={})):
@@ -232,6 +258,8 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
     @app.post("/api/models/{recipe}/{step}")
     def model(recipe: str, step: str, role: str = "anomaly", body: dict = Body(default={}),
               person=may(Permission.MANAGE_MODELS)):
+        if step == "recalibrate" and role == "anomaly":
+            return done(actions.recalibrate, person, recipe, str(body.get("reason", "")))
         if step not in ("promote", "rollback"):
             raise HTTPException(status_code=404)
         return done(actions.model, person, recipe, step, str(body.get("reason", "")), role)
@@ -244,8 +272,6 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
     @app.post("/api/baseline/{machine}")
     def baseline(machine: str, body: dict = Body(default={}), person=may(Permission.CLOSE_ACTIONS)):
         return done(actions.baseline, person, machine, bool(body.get("process_change")), str(body.get("reason", "")))
-
-    return app
 
 
 def main(argv=None) -> None:

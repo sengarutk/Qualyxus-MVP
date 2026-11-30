@@ -27,7 +27,7 @@ _CAMERA = {
     **_keys("""id enabled source mock_inference mock_event_every independent_logs fps width height frame_queue_size
                event_queue_size jpeg_quality reconnect_delay save_every buffer_size raw_dir defect_dir recipe
                required_view synthetic_scene synthetic_fail_after_frames part_dwell_s view_index n_views
-               inject_defect_every model_view"""),
+               inject_defect_every model_view read_code"""),
     "presence": _keys("min_contrast min_area reference"),
     "process_link": _LINK,
 }
@@ -46,10 +46,14 @@ SCHEMA: dict[str, Any] = {
     "inspection": {
         **_keys("""enabled recipe recipe_from_scalar registry_dir reload_check_s max_cached_recipes max_frame_age_s
                    max_inspect_s max_inspection_backlog expect_part_per_cycle view_timeout_s
-                   on_frames off_frames"""),
+                   on_frames off_frames teach_dir"""),
         **_MODELS,
         "recipes": {"*": _MODELS},
         "shadow": _keys("enabled"),
+        "part_code": _keys("formats roi pattern reject"),
+        "checks": {"*": {**_keys("mm_per_px reference_pose"), "rules": [_keys(
+            """name type roi polarity threshold expect min_fraction min max min_area max_area tolerance
+               angle_tolerance direction edge_contrast template""")]}},
         "presence": _keys("min_contrast min_area reference"),
         "trigger": _keys("enabled frames delay_s poll_s"),
         "health": _keys("window drift_ratio expected_reject_rate request_retrain"),
@@ -76,6 +80,10 @@ SCHEMA: dict[str, Any] = {
     "mqtt": _keys("""uplink_enabled host port use_tls allow_insecure ca_certs certfile keyfile username password_env
                      client_id spool_path"""),
     "console": _keys("status_path users_file"),
+    "jobs": _keys("enabled dir gpu_fraction every_s work_dir"),
+    "check_parts": {**_keys("every_h"), "masters": [_keys("name expect code")]},
+    "mes": _keys("url token_env secret_env every_s batch settle_s allow_http"),
+    "reports": {**_keys("dir"), "shifts": [_keys("name start")]},
     "alerts": {**_keys("webhook webhook_token_env command hold_s repeat_s"),
                "email": _keys("host port starttls username password_env from to")},
 }
