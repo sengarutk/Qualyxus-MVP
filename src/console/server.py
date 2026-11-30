@@ -245,6 +245,8 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
     @app.post("/api/models/{recipe}/{step}")
     def model(recipe: str, step: str, role: str = "anomaly", body: dict = Body(default={}),
               person=may(Permission.MANAGE_MODELS)):
+        if step == "recalibrate" and role == "anomaly":
+            return done(actions.recalibrate, person, recipe, str(body.get("reason", "")))
         if step not in ("promote", "rollback"):
             raise HTTPException(status_code=404)
         return done(actions.model, person, recipe, step, str(body.get("reason", "")), role)
@@ -351,6 +353,20 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
         if not isinstance(images, list) or not images or not all(isinstance(i, str) for i in images):
             raise HTTPException(status_code=400, detail="Choose image files of good parts")
         return done(actions.add_images, person, name, body.get("view") or None, images, str(body.get("reason", "")))
+
+    @app.get("/teach/{recipe}/{name}", dependencies=api)
+    def teach_image(recipe: str, name: str):
+        path = actions.teach_image(recipe, name)
+        if path is None:
+            raise HTTPException(status_code=404)
+        return FileResponse(path)
+
+    @app.post("/api/teach/{recipe}/remove")
+    def remove_images(recipe: str, body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+        files = body.get("files")
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+            raise HTTPException(status_code=400, detail="Say which images")
+        return done(actions.remove_images, person, recipe, files, str(body.get("reason", "")))
 
     @app.post("/api/products/{name}/train")
     def train(name: str, body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):

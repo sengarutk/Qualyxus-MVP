@@ -172,7 +172,10 @@ python -m src.inference.anomaly.benchmark --visa <visa_root> --categories pcb1,c
 separately, or add images from files; train on the station (one job at a time, low priority,
 capped GPU memory, beside the live inspection); check the shadow model and promote it, and
 inspection starts with the next part. Every step is in the audit trail. Approved retraining
-requests run by themselves.
+requests run by themselves. Training first lists taught images that look unlike the others,
+for a person to check each was a good part; and when the line has moved (new lot, lighting),
+**Recalibrate on line parts** sets the reject limit again on an unbiased sample of the line's
+own recent good parts, as a shadow to promote.
 
 Or from the command line, train the anomaly model on images of **good** parts only:
 

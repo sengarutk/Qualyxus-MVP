@@ -211,3 +211,89 @@ def test_approved_retraining_runs_without_anyone_typing_a_command(tmp_path):
 def test_dinomaly_is_only_tried_with_enough_good_images_to_calibrate_it():
     assert train_candidates(120) == ["patchcore_dinov2_s"]
     assert "dinomaly_dinov2reg_b" in train_candidates(600)
+
+
+def test_unusual_images_are_flagged_by_a_robust_limit():
+    from src.inference.anomaly.screen import unusual
+
+    scores = [0.09, 0.1, 0.095, 0.11, 0.092, 0.1, 0.36, 0.098, 0.105, 0.101]
+    flagged, limit = unusual(scores)
+    assert flagged == [6] and 0.11 < limit < 0.36
+    assert unusual([0.1] * 10)[0] == []
+
+
+def test_taught_images_are_shown_and_a_part_that_was_not_good_is_moved_aside(site):
+    cfg, tmp_path, client = site
+    qa = client("asha")
+    qa.post("/api/products/bracket/images", json={"images": [_png(i) for i in range(3)], "reason": "lab"})
+    name = sorted((tmp_path / "teach" / "bracket").iterdir())[0].name
+    assert qa.get(f"/teach/bracket/{name}").status_code == 200
+    for bad in ("../users.json", "..%2Fusers.json", ".hidden.png"):
+        assert qa.get(f"/teach/bracket/{bad}").status_code == 404
+    assert client("om").post("/api/teach/bracket/remove", json={"files": [name], "reason": "scratched"}).status_code == 403
+    r = qa.post("/api/teach/bracket/remove", json={"files": [name], "reason": "it was scratched"})
+    assert r.status_code == 200 and r.json()["images"] == 2
+    assert (tmp_path / "teach" / "_removed" / "bracket" / name).exists()           # moved aside, not deleted
+    assert qa.post("/api/teach/bracket/remove", json={"files": ["nope.png"], "reason": "x y z"}).status_code == 404
+
+
+def test_training_screens_the_images_first_and_reports_the_unusual_ones(tmp_path):
+    queue = JobQueue(tmp_path / "jobs")
+    script = tmp_path / "fake.py"
+    script.write_text("""import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if "--images" in args:
+    Path(args[args.index("--out") + 1]).write_text(json.dumps({"unusual": [{"file": "odd.png", "score": 0.4}]}))
+else:
+    Path(args[args.index("--save-best") + 1]).write_bytes(b"m")
+    Path(args[args.index("--out") + 1]).write_text(json.dumps({"selected": {"x": "p"}, "results": [{"candidate": "p"}]}))
+""")
+    worker = JobWorker(queue, registry_dir=str(tmp_path / "reg"), work_dir=tmp_path / "cand", python=sys.executable)
+    worker._command = lambda job, report, model: [sys.executable, str(script), "--save-best", str(model), "--out", str(report)]
+    original = worker._commands
+
+    def commands(job, report, model):
+        out = original(job, report, model)
+        return [[sys.executable, str(script), *c[c.index("--images"):]] if "--images" in c else c for c in out]
+    worker._commands = commands
+    queue.submit("train", {"model_recipe": "bracket", "images_dir": "x", "images": 120, "candidates": ["p"],
+                           "screen": True}, by="asha")
+    job = worker.run_once()
+    assert job["status"] == "done" and job["result"]["unusual"] == ["odd.png"]
+
+
+def test_recalibration_follows_the_line_and_offers_a_shadow(tmp_path):
+    import cv2 as _cv2
+
+    from src.inference.anomaly.patchcore import PatchCoreDetector
+    from src.inference.good_pool import GoodPartPool
+    from src.inference.model_registry import main as registry
+    from src.process.synthetic_parts import render_part
+
+    det = PatchCoreDetector(backbone="resnet18", image_size=160)
+    det.fit([render_part(160, 120, None, seed=s) for s in range(30)])
+    det.save(tmp_path / "m.pt")
+    reg = VisionModelRegistry(tmp_path / "reg")
+    reg.register("housing", "anomaly", tmp_path / "m.pt", activate=True, by="asha")
+    before = det.threshold
+    pool = GoodPartPool(tmp_path / "pool", "housing", calibration_every_n=1)
+    for s in range(12):                              # the line has moved: its good parts are brighter now
+        frame = _cv2.convertScaleAbs(render_part(160, 120, None, seed=200 + s), alpha=1.0, beta=40)
+        pool.sample(frame, verdict="pass", camera_id="cam", normalized_score=0.95 if s == 0 else 0.3, image_sha=f"s{s}")
+    command = ["--root", str(tmp_path / "reg"), "recalibrate", "housing", "--by", "asha", "--pool-dir", str(tmp_path / "pool"),
+               "--review-dir", str(tmp_path / "review"), "--views", "2", "--part-frr", "0.4", "--confidence", "0.5",
+               "--work-dir", str(tmp_path / "work")]
+    with pytest.raises(ValueError, match="need a person"):
+        registry(command)
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "a.json").write_text(json.dumps({"image_sha": "s0", "review": {"verdict": "pass"}}))
+    result = registry(command)
+    manifest = reg.manifest("housing", "anomaly")
+    assert manifest["shadow"] == result["version"] and manifest["active"] != result["version"]   # a person promotes it
+    assert result["threshold"] != pytest.approx(before) and result["images"] == 12
+    from src.inference.anomaly.registry import load_detector
+
+    new = load_detector(reg.path_of("housing", "anomaly", result["version"]), device="cpu")
+    assert new.calibration["n_views"] == 2 and new.calibration["calibrated_on"] == "leave_one_out"   # kept from training
+    assert new.calibration["recalibrated_on"] == "12 line parts"

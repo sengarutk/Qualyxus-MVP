@@ -196,8 +196,42 @@ class ProductActions:
             n = len(teach_images(self.teach_dir, recipe))
             queued.append(self.job_queue.submit("train", {
                 "product": name, "model_recipe": recipe, "images_dir": str(self.teach_dir / recipe), "images": n,
-                "candidates": train_candidates(n)}, by=person[0], reason=reason)["id"])
+                "candidates": train_candidates(n), "screen": True}, by=person[0], reason=reason)["id"])
         return {"ok": True, "jobs": queued}
+
+    def teach_image(self, recipe: str, name: str) -> Path | None:
+        if not PRODUCT_NAME.match(recipe.split("-")[0]) or "/" in name or "\\" in name or name.startswith("."):
+            return None
+        path = (self.teach_dir / recipe / name).resolve()
+        inside = path.parent.parent == self.teach_dir.resolve() and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp")
+        return path if inside and path.is_file() else None
+
+    def remove_images(self, person, recipe: str, files: list[str], reason: str) -> dict[str, Any] | None:
+        """Take out images of parts that were not good after all. They are moved aside, not deleted."""
+        reason = self._reason(reason)
+        paths = [self.teach_image(recipe, f) for f in files]
+        if not paths or any(p is None for p in paths):
+            return None
+        self._record(person, "teach_images_removed", recipe, reason, files=files[:50])
+        aside = self.teach_dir / "_removed" / recipe
+        aside.mkdir(parents=True, exist_ok=True)
+        for path in paths:
+            path.rename(aside / path.name)
+        return {"ok": True, "images": len(teach_images(self.teach_dir, recipe))}
+
+    def recalibrate(self, person, recipe: str, reason: str) -> dict[str, Any] | None:
+        """Set the active model's threshold again on the line's own recent good parts (a shadow to promote)."""
+        reason = self._reason(reason)
+        if not self.registry_dir or recipe not in self._registry_recipes():
+            return None
+        if self.job_queue.active_for("recalibrate", "recipe", recipe):
+            raise ActionError(f"{recipe} is already being recalibrated")
+        self._record(person, "recalibrate_request", recipe, reason)
+        return {"ok": True, "job": self.job_queue.submit("recalibrate", {"recipe": recipe}, by=person[0], reason=reason)["id"]}
+
+    def _registry_recipes(self) -> list[str]:
+        from src.inference.model_registry import VisionModelRegistry
+        return VisionModelRegistry(self.registry_dir).recipes() if Path(self.registry_dir).exists() else []
 
     def cancel_job(self, person, job_id: str, reason: str) -> dict[str, Any] | None:
         reason = self._reason(reason)

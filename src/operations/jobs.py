@@ -29,7 +29,7 @@ from typing import Any
 
 logger = logging.getLogger("QualyxusJobs")
 
-KINDS = ("train", "retrain")
+KINDS = ("train", "retrain", "recalibrate")
 MIN_TEACH = 30            # fewer good images than this cannot make a useful model (stage 5, C8)
 GUARANTEED_TEACH = 100    # below this the false-reject target cannot be promised
 DINOMALY_TEACH = 500      # a fifth of this is enough held back to bound 1%
@@ -147,12 +147,23 @@ class JobWorker:
         job = min(waiting, key=lambda j: j["created"])
         return self.run(job)
 
+    def _commands(self, job: dict[str, Any], report: Path, model: Path) -> list[list[str]]:
+        commands = [self._command(job, report, model)]
+        if job["kind"] == "train" and job["params"].get("screen"):     # first, the images that look unlike the rest
+            commands.insert(0, [self.python, "-m", "src.inference.anomaly.screen", "--images",
+                                str(job["params"]["images_dir"]), "--out", str(self.queue.root / f"{job['id']}.screen.json"),
+                                "--memory-fraction", str(self.gpu_fraction)])
+        return commands
+
     def _command(self, job: dict[str, Any], report: Path, model: Path) -> list[str]:
         p = job["params"]
         if job["kind"] == "train":
             return [self.python, "-m", "src.inference.anomaly.benchmark", "--good-dir", str(p["images_dir"]),
                     "--candidates", ",".join(p["candidates"]), "--select", "--save-best", str(model),
                     "--calibrate-on", "auto", "--memory-fraction", str(self.gpu_fraction), "--out", str(report)]
+        if job["kind"] == "recalibrate":
+            return [self.python, "-m", "src.inference.model_registry", "--root", str(self.registry_dir), "recalibrate",
+                    str(p["recipe"]), "--by", str(job["by"])]
         return [self.python, "-m", "src.inference.model_registry", "--root", str(self.registry_dir), "retrain",
                 str(p["request_id"])]
 
@@ -160,29 +171,17 @@ class JobWorker:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         report = self.queue.root / f"{job['id']}.report.json"
         model = self.work_dir / f"{job['params'].get('model_recipe') or job['params'].get('recipe', 'model')}_{job['id']}.pt"
-        command = self._command(job, report, model)
+        commands = self._commands(job, report, model)
         job.update(status="running", started=time.time())
         self.queue.save(job)
         env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", "PYTHONUNBUFFERED": "1"}
         logger.warning("[Jobs] %s %s for %s started", job["kind"], job["id"], job["by"])
+        code: int | None = 0
         with open(self.queue.root / f"{job['id']}.log", "ab") as log:
-            self._proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
-                                          preexec_fn=lambda: os.nice(10) if hasattr(os, "nice") else None)
-            code = None
-            while code is None:
-                try:
-                    code = self._proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    current = self.queue.get(job["id"]) or {}
-                    if current.get("cancel_requested_by") or self._stop.is_set():
-                        self._proc.send_signal(signal.SIGTERM)
-                        try:
-                            code = self._proc.wait(timeout=20)
-                        except subprocess.TimeoutExpired:
-                            self._proc.kill()
-                            code = self._proc.wait()
-                        job["cancelled_by"] = current.get("cancel_requested_by") or "station stopping"
-        self._proc = None
+            for command in commands:
+                code = self._run_one(job, command, log, env)
+                if code != 0 or job.get("cancelled_by"):
+                    break
         job = {**(self.queue.get(job["id"]) or job), **{k: v for k, v in job.items() if k == "cancelled_by"}}
         job["finished"], job["returncode"] = time.time(), code
         if job.get("cancelled_by"):
@@ -201,9 +200,29 @@ class JobWorker:
         logger.warning("[Jobs] %s %s %s", job["kind"], job["id"], job["status"])
         return job
 
+    def _run_one(self, job: dict[str, Any], command: list[str], log, env: dict[str, str]) -> int:
+        self._proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                      preexec_fn=lambda: os.nice(10) if hasattr(os, "nice") else None)
+        code = None
+        while code is None:
+            try:
+                code = self._proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                current = self.queue.get(job["id"]) or {}
+                if current.get("cancel_requested_by") or self._stop.is_set():
+                    self._proc.send_signal(signal.SIGTERM)
+                    try:
+                        code = self._proc.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        self._proc.kill()
+                        code = self._proc.wait()
+                    job["cancelled_by"] = current.get("cancel_requested_by") or "station stopping"
+        self._proc = None
+        return int(code)
+
     def _finish(self, job: dict[str, Any], report: Path, model: Path) -> dict[str, Any]:
-        if job["kind"] == "retrain":
-            return {"note": "registered as a shadow model by the retraining"}
+        if job["kind"] in ("retrain", "recalibrate"):
+            return {"note": f"registered as a shadow model by the {job['kind']}"}
         if not model.exists():
             raise RuntimeError("training finished without saving a model")
         rep = json.loads(report.read_text(encoding="utf-8"))
@@ -212,6 +231,10 @@ class JobWorker:
         keep = ("image_auroc", "frr_at_recall_99", "calibrated_recall", "calibrated_frr", "latency_ms_mean")
         summary = {"candidate": chosen, "images": job["params"].get("images"),
                    **{k: metrics.get(k) for k in keep}, "checked_on": "artificial defects on held-back good images"}
+        screened = self.queue.root / f"{job['id']}.screen.json"
+        if screened.exists():
+            found = json.loads(screened.read_text(encoding="utf-8"))
+            summary["unusual"] = [u["file"] for u in found.get("unusual", [])][:24]
         if not self.registry_dir:
             return {**summary, "model": str(model), "note": "no registry: install the model by hand"}
         from src.inference.model_registry import VisionModelRegistry
