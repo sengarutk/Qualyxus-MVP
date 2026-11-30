@@ -289,6 +289,38 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
         return Response(text, media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="qualyxus_{what}_{stamp}.csv"'})
 
+    @app.get("/api/verification", dependencies=api)
+    def verification():
+        return actions.verification()
+
+    @app.get("/api/verification/{run_id}", dependencies=api)
+    def verification_run(run_id: str):
+        return found(actions.run_view(run_id))
+
+    @app.get("/report/study/{run_id}.html", dependencies=api)
+    def study_page(run_id: str):
+        from src.operations.verification import study_html
+
+        run = actions.run_view(run_id)
+        if run is None or run["kind"] != "study":
+            raise HTTPException(status_code=404)
+        return HTMLResponse(study_html(run))
+
+    @app.post("/api/verification/check")
+    def start_check(body: dict = Body(default={}), person=may(Permission.RUN_CHECKS)):
+        return done(actions.start_check, person, str(body.get("reason", "")))
+
+    @app.post("/api/verification/study")
+    def start_study(body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+        samples, trials = body.get("samples"), body.get("trials", 3)
+        if not isinstance(samples, list) or not all(isinstance(s, dict) for s in samples) or not isinstance(trials, int):
+            raise HTTPException(status_code=400, detail="List the parts, each with a name and pass or fail")
+        return done(actions.start_study, person, samples, trials, str(body.get("reason", "")))
+
+    @app.post("/api/verification/{run_id}/cancel")
+    def cancel_run(run_id: str, body: dict = Body(default={}), person=may(Permission.RUN_CHECKS)):
+        return done(actions.cancel_run, person, run_id, str(body.get("reason", "")))
+
     @app.get("/api/checks", dependencies=api)
     def checks():
         return reports.checks_summary(data, time.time() - 8 * 3600, time.time() + 60)

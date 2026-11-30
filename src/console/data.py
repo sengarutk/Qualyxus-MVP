@@ -181,6 +181,27 @@ class ConsoleData:
             "audit": self._audit_for(cycle_id),
         }
 
+    def _check_part_alarms(self) -> list[dict[str, str]]:
+        from src.operations.verification import Runs
+
+        check = self.cfg.get("check_parts") or {}
+        if not check.get("masters"):
+            return []
+        done = [r for r in Runs(Path(self.status_path).with_name("runs")).all() if r["kind"] == "check" and r["status"] == "done"]
+        if done and not (done[0].get("summary") or {}).get("passed"):
+            summary = done[0].get("summary") or {}
+            if summary.get("missed_defects"):
+                return [{"level": "critical", "title": "A limit sample was passed",
+                         "text": f"The last check-part run passed {', '.join(summary['missed_defects'])}: the station would "
+                                 "pass that defect. Find why, then run the check parts again."}]
+            return [{"level": "warning", "title": "Check-part run failed",
+                     "text": f"Wrong result on {', '.join(summary.get('wrong') or [])}. Run the check parts again."}]
+        every = float(check.get("every_h", 24.0))
+        if not done or time.time() - float(done[0].get("finished") or 0) > every * 3600:
+            return [{"level": "warning", "title": "Check parts due",
+                     "text": f"Run the check parts (every {every:g} hours) to show the station still finds its defects."}]
+        return []
+
     def find_code(self, code: str) -> dict[str, Any] | None:
         """The part carrying this code: what traceability is for."""
         if self.store is None or not code.strip():
@@ -577,6 +598,7 @@ class ConsoleData:
             out.append({"level": "warning", "title": "Results not reaching the MES",
                         "text": f"{mes.get('backlog', 0)} parts waiting ({mes.get('last_error', 'no answer')}). "
                                 "None are lost: they are sent when it answers."})
+        out.extend(self._check_part_alarms())
         readers = [str(c["id"]) for c in self.cfg.get("cameras") or [] if c.get("read_code") and c.get("enabled", True)]
         judged = [p for p in parts[-30:] if p["verdict"] in ("pass", "fail") and any(r in p["views"] for r in readers)]
         unread = sum(not p.get("part_code") for p in judged)

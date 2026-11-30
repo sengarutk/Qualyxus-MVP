@@ -13,6 +13,7 @@ from typing import Any
 
 from src.console.errors import ActionError  # noqa: F401  (raised and caught as console.actions.ActionError)
 from src.console.products import ProductActions
+from src.console.verify import VerificationActions
 from src.inference.audit_log import record_person
 from src.inference.labeling import prioritise, review_items
 from src.inference.model_registry import ROLES, VisionModelRegistry
@@ -24,7 +25,7 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 MIN_REASON = 3
 
 
-class ConsoleActions(ProductActions):
+class ConsoleActions(ProductActions, VerificationActions):
     def __init__(self, cfg: dict[str, Any], data):
         self.cfg, self.data = cfg, data
         inspection = cfg.get("inspection") or {}

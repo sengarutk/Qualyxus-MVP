@@ -189,6 +189,17 @@ python -m src.inference.segmentation.train --data data/processed/active_recipe.y
 python -m src.inference.defect_typing --crops data/labels/defect_crops --out models/typing/<recipe>.joblib
 ```
 
+### Proving the inspection works
+
+- **Check parts**: good parts and limit samples in `check_parts.masters`, run from the console
+  (Quality tab) every `every_h` hours. A limit sample that passes raises a critical alarm until
+  a run passes; a run that is due raises a warning. Operators may start a run.
+- **Attribute gauge study** (MSA, attribute agreement as in AIAG MSA 4th ed.): 30 to 50 parts
+  with known verdicts, each judged 2 to 5 times; repeatability, effectiveness, miss rate,
+  false-alarm rate and kappa against the usual limits, with confidence intervals, printable.
+- Samples with a part code are matched by it; others in order, so nothing else may pass the
+  cameras during a run. Every start and result is in the audit trail.
+
 ### Rule checks
 
 Beside the good-parts model, `inspection.checks` sets what the drawing says, per product and
