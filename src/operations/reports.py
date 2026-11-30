@@ -106,6 +106,40 @@ def _process(data, cycles: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def checks_summary(data, start: float, end: float) -> list[dict[str, Any]]:
+    """Per rule check: how often it failed, and its measured values against its own limits."""
+    if data.store is None:
+        return []
+    groups: dict[tuple[str, str], list[Any]] = {}
+    for r in data.store.measurements_between(start, end):
+        groups.setdefault((r["recipe"] or "", r["name"]), []).append(r)
+    out = []
+    for (recipe, name), rows in sorted(groups.items()):
+        values = np.array([r["value"] for r in rows if r["value"] is not None], dtype=float)
+        low, high = rows[-1]["low"], rows[-1]["high"]
+        row: dict[str, Any] = {"recipe": recipe, "name": name, "type": rows[-1]["type"], "unit": rows[-1]["unit"],
+                               "n": len(rows), "failed": sum(1 for r in rows if not r["ok"]), "low": low, "high": high}
+        if values.size:
+            row.update(mean=round(float(values.mean()), 4), min=round(float(values.min()), 4), max=round(float(values.max()), 4))
+        if values.size >= 30 and float(values.std(ddof=1)) > 0 and rows[-1]["type"] == "measure" and (low is not None or high is not None):
+            sides = [s for s in (high - values.mean() if high is not None else None,
+                                 values.mean() - low if low is not None else None) if s is not None]
+            row["cpk"] = round(float(min(sides) / (3 * values.std(ddof=1))), 2)
+        out.append(row)
+    return out
+
+
+def measurements_csv(data, start: float, end: float) -> str:
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["time", "cycle_id", "cavity", "camera", "product", "check", "type", "value", "unit", "low", "high", "ok"])
+    for r in (data.store.measurements_between(start, end) if data.store is not None else []):
+        w.writerow([_local(r["ts"]).isoformat(timespec="seconds"), r["cycle_id"] or "", r["cavity"], r["camera_id"],
+                    r["recipe"] or "", r["name"], r["type"], "" if r["value"] is None else round(r["value"], 5),
+                    r["unit"] or "", "" if r["low"] is None else r["low"], "" if r["high"] is None else r["high"], r["ok"]])
+    return out.getvalue()
+
+
 def _people(data, start: float, end: float) -> list[dict[str, Any]]:
     rows = [r for r in data._audit_lines(20000) if r.get("record") == "person_action" and start <= float(r.get("ts") or 0) < end]
     return [{"ts": r["ts"], "what": PEOPLE.get(r.get("what"), str(r.get("what", "")).replace("_", " ").capitalize()),
@@ -147,7 +181,7 @@ def shift_report(data, start: float, end: float, *, name: str = "") -> dict[str,
             "rejects_by_view": list(views.values()), "hours": [hours[h] for h in sorted(hours)],
             "process": _process(data, cycles), "machine_health": [
                 {k: c[k] for k in ("machine", "component", "status", "health", "cycles_to_act")} for c in data.health()],
-            "people": _people(data, start, end),
+            "people": _people(data, start, end), "checks": checks_summary(data, start, end),
             "audit": {"ok": chain.get("ok"), "records": chain.get("records"), "error": chain.get("error")}}
 
 
@@ -183,6 +217,7 @@ def shift_report_html(report: dict[str, Any]) -> str:
 <h2>Rejects by camera view</h2>{table(["View", "Judged", "Rejected"], [[v["camera"], v["judged"], v["rejects"]] for v in report["rejects_by_view"]])}
 <h2>Hour by hour</h2>{table(["Hour", "Parts", "Rejected", "Not fully inspected"], [[_t(h["hour"], "%H:00"), h["parts"], h["rejects"], h["not_inspected"]] for h in report["hours"]])}
 <h2>Process</h2>{process or '<p class="m">No machine cycles.</p>'}
+{"<h2>Rule checks</h2>" + table(["Product", "Check", "Parts", "Failed", "Mean", "Range", "Limits", "Cpk"], [[c["recipe"], c["name"], c["n"], c["failed"], f"{c.get('mean', '–')} {c['unit'] or ''}", f"{c.get('min', '–')} to {c.get('max', '–')}", f"{c['low'] if c['low'] is not None else ''} to {c['high'] if c['high'] is not None else ''}", c.get("cpk", "–")] for c in report["checks"]]) if report["checks"] else ""}
 <h2>Machine health at the end of the shift</h2>{table(["Machine", "Component", "Status", "Health", "Cycles to act"], [[h["machine"], h["component"], h["status"], h["health"], h["cycles_to_act"] or "–"] for h in report["machine_health"]])}
 <h2>What people changed</h2>{table(["Time", "What", "On", "By", "Reason"], [[_t(r["ts"], "%H:%M"), r["what"], r["target"] or "", f"{r['by']} ({r['role']})" if r.get("role") else r["by"], r["reason"] or ""] for r in report["people"]])}
 <p class="m">Audit trail: {e(f"{audit['records']} records, every link and signature valid" if audit['ok'] else (audit.get('error') or 'not checked'))}.</p>"""

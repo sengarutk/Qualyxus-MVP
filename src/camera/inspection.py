@@ -244,6 +244,10 @@ class InspectionMixin:
             if code_problem and self.part_code_reader.reject and not judged.failed:
                 # Traceability is part of the verdict here: a part that cannot be identified is rejected.
                 judged = PartJudgement(True, code_problem, None, None, anomaly=judged.anomaly)
+            checked = self._run_checks(recipe, frame, fault)
+            broken = next((r for r in checked if not r.ok), None)
+            if broken is not None and not judged.failed:
+                judged = PartJudgement(True, broken.name, None, None, anomaly=judged.anomaly)
             failed = judged.failed or bool(part.defect_event_ids)
             event_id = part.defect_event_ids[0] if part.defect_event_ids else None
             if failed and event_id is None:
@@ -268,14 +272,36 @@ class InspectionMixin:
             if follower is not None and fault is None and not failed:   # teach from cleanly seen parts only
                 self._in_background(lambda: follower.offer(recipe, frame, state.camera_id))
             self._audit_view(state, part, stack, judged, verdict, fault, recipe, cycle_id, event_id, image_sha,
-                             shadow_record, code, code_problem)
+                             shadow_record, code, code_problem, checked)
             self._record_view(state, part, service, alignment, judged, verdict, event_id, code)
+            self._record_checks(service, state.camera_id, part.ts, alignment, recipe, checked)
         except Exception as e:
             logger.error("[%s] Part inspection failed: %s", state.camera_id, e, exc_info=True)
             if not reported:
                 state.parts_not_inspected += 1
                 self._view_faults[state.camera_id] = True
                 self._report_view(state, part_key, PLC_FLAG_NOT_INSPECTED)
+
+    def _run_checks(self, recipe: str, frame, fault: str | None) -> list:
+        checks = (getattr(self, "rule_checks", None) or {}).get(recipe)
+        if checks is None or fault:
+            return []
+        try:
+            return checks.run(frame)
+        except Exception as e:
+            logger.error("[Checks] %s failed on a part: %s", recipe, e, exc_info=True)
+            from src.inference.checks import CheckResult
+            return [CheckResult("checks_failed", "error", False, None, "", detail=str(e))]   # never a silent pass
+
+    @staticmethod
+    def _record_checks(service, camera_id: str, ts: float, alignment, recipe: str, checked: list) -> None:
+        if service is None or not checked:
+            return
+        service.store.save_measurements([
+            {"ts": float(ts), "cycle_id": alignment.cycle_id if alignment else None,
+             "cavity": alignment.cavity if alignment else 0, "camera_id": camera_id, "recipe": recipe, "name": r.name,
+             "type": r.type, "value": r.value, "unit": r.unit, "low": r.low, "high": r.high, "ok": int(r.ok)}
+            for r in checked])
 
     def _read_code(self, camera_id: str, frame, cycle_id: str | None, ts: float, fault: str | None):
         """The part's code and, if it cannot identify the part, why. (None, None) for other cameras."""
@@ -367,7 +393,7 @@ class InspectionMixin:
             return None
 
     def _audit_view(self, state, part, stack, judged, verdict, fault, recipe, cycle_id, event_id, image_sha,
-                    shadow_record, code=None, code_problem=None) -> None:
+                    shadow_record, code=None, code_problem=None, checked=()) -> None:
         if self.audit_log is None:
             return
         self.audit_log.append({
@@ -378,6 +404,7 @@ class InspectionMixin:
             "threshold": stack.anomaly.threshold if stack.anomaly is not None else None,
             "models": stack.versions, "image_sha256": image_sha, "event_id": event_id,
             "frame_event_ids": list(part.defect_event_ids or []),
+            **({"checks": [r.as_dict() for r in checked]} if checked else {}),
             **({"part_code": code.text if code else None, "part_code_format": code.format if code else None,
                 "part_code_problem": code_problem} if code or code_problem else {}),
             "shadow": None if shadow_record is None else {

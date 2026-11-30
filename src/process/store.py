@@ -141,6 +141,11 @@ class ProcessStore:
             self._add_column("inspections", column)
         self._add_column("process_cycles", "complete INTEGER NOT NULL DEFAULT 1")
         self._add_column("model_registry", "machine_id TEXT")
+        self._conn.executescript(
+            "CREATE TABLE IF NOT EXISTS measurements (ts REAL NOT NULL, cycle_id TEXT, cavity INTEGER NOT NULL DEFAULT 0, "
+            "camera_id TEXT NOT NULL, recipe TEXT, name TEXT NOT NULL, type TEXT, value REAL, unit TEXT, low REAL, "
+            "high REAL, ok INTEGER NOT NULL);"
+            "CREATE INDEX IF NOT EXISTS idx_measurements_ts ON measurements(ts);")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_inspections_part_code ON inspections(part_code) "
                            "WHERE part_code IS NOT NULL")
         self._conn.commit()
@@ -308,6 +313,18 @@ class ProcessStore:
             ),
         )
         return record
+
+    def save_measurements(self, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO measurements (ts, cycle_id, cavity, camera_id, recipe, name, type, value, unit, low, high, ok) "
+                "VALUES (:ts, :cycle_id, :cavity, :camera_id, :recipe, :name, :type, :value, :unit, :low, :high, :ok)", rows)
+            self._conn.commit()
+
+    def measurements_between(self, ts_from: float, ts_to: float) -> list[sqlite3.Row]:
+        return self._query("SELECT * FROM measurements WHERE ts >= ? AND ts < ? ORDER BY ts", (ts_from, ts_to))
 
     def part_code_seen(self, code: str, *, cycle_id: str | None, ts: float, within_s: float = 90 * 86400.0,
                        same_part_s: float = 30.0) -> dict[str, Any] | None:
@@ -570,7 +587,7 @@ class ProcessStore:
         return ",".join("?" for _ in keep), keep
 
     def prune(self, older_than_s: float, *, batch: int = 5000) -> dict[str, int]:
-        """Delete cycles, inspections, predictions and gaps older than the given age, in short steps.
+        """Delete cycles, inspections, predictions, gaps and measurements older than the given age, in short steps.
 
         The freed pages are used again, so the file stops growing.
         """
@@ -581,7 +598,8 @@ class ProcessStore:
                 ("inspections", "ts", f"AND (cycle_id IS NULL OR cycle_id NOT IN ({marks}))", keep),
                 ("cycle_predictions", "ts", f"AND cycle_id NOT IN ({marks})", keep),
                 ("process_cycles", "end_ts", f"AND cycle_id NOT IN ({marks})", keep),
-                ("cycle_gaps", "ts", "", [])):
+                ("cycle_gaps", "ts", "", []),
+                ("measurements", "ts", "", [])):
             done[table] = 0
             while True:     # inspections use the machine's lock only for a moment at a time
                 n = self._execute(f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {column} < ? "

@@ -189,6 +189,17 @@ python -m src.inference.segmentation.train --data data/processed/active_recipe.y
 python -m src.inference.defect_typing --crops data/labels/defect_crops --out models/typing/<recipe>.joblib
 ```
 
+### Rule checks
+
+Beside the good-parts model, `inspection.checks` sets what the drawing says, per product and
+camera view: **presence** (a clip is there), **count** (four holes), **position** (the part is
+seated), **measure** (a caliper across an area, in mm with `mm_per_px`) and **match** (a label
+like the taught one). With `reference_pose` each image is turned and shifted to the part's
+taught position first, so areas stay on their features. Any failed check rejects the part,
+named after the check; every value is kept, shown with Cpk in the Quality tab and the shift
+report, and exported. `python -m src.inference.checks --recipe <r> --image part.png` tries
+them on an image; `--cut-template` cuts a match template.
+
 ### Part codes
 
 A camera with `read_code: true` reads the part's own code (DataMatrix, QR, Code 128, EAN and

@@ -51,6 +51,9 @@ SCHEMA: dict[str, Any] = {
         "recipes": {"*": _MODELS},
         "shadow": _keys("enabled"),
         "part_code": _keys("formats roi pattern reject"),
+        "checks": {"*": {**_keys("mm_per_px reference_pose"), "rules": [_keys(
+            """name type roi polarity threshold expect min_fraction min max min_area max_area tolerance
+               angle_tolerance direction edge_contrast template""")]}},
         "presence": _keys("min_contrast min_area reference"),
         "trigger": _keys("enabled frames delay_s poll_s"),
         "health": _keys("window drift_ratio expected_reject_rate request_retrain"),

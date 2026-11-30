@@ -280,13 +280,18 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
 
     @app.get("/export/{what}.csv", dependencies=api)
     def export(what: str, back: int | None = 0, start: float | None = None, end: float | None = None):
-        if what not in ("parts", "cycles"):
+        writers = {"parts": reports.parts_csv, "cycles": reports.cycles_csv, "measurements": reports.measurements_csv}
+        if what not in writers:
             raise HTTPException(status_code=404)
         name, t0, t1 = window(back, start, end)
-        text = (reports.parts_csv if what == "parts" else reports.cycles_csv)(data, t0, t1)
+        text = writers[what](data, t0, t1)
         stamp = time.strftime("%Y%m%d_%H%M", time.localtime(t0))
         return Response(text, media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="qualyxus_{what}_{stamp}.csv"'})
+
+    @app.get("/api/checks", dependencies=api)
+    def checks():
+        return reports.checks_summary(data, time.time() - 8 * 3600, time.time() + 60)
 
     @app.get("/api/products", dependencies=api)
     def products():

@@ -207,6 +207,10 @@ class CameraManager(CaptureMixin, DefectMixin, InspectionMixin, VerdictMixin):
         self._code_cameras = {str(c["id"]) for c in (self.raw_config.get("cameras") or [])
                               if c.get("read_code") and c.get("id") is not None}
         self.part_code_reader = PartCodeReader(inspection_cfg.get("part_code")) if self._code_cameras else None
+        # Rule checks per model recipe, built now so a mistake in them stops the start, not a shift.
+        from src.inference.checks import checks_for
+
+        self.rule_checks = {recipe: checks_for(inspection_cfg, recipe) for recipe in (inspection_cfg.get("checks") or {})}
         trigger_cfg = inspection_cfg.get("trigger") or {}
         self.trigger: PartTrigger | None = None
         self.trigger_source: TriggerSource | None = None
