@@ -55,7 +55,7 @@ SCHEMA: dict[str, Any] = {
         "health": _keys("window drift_ratio expected_reject_rate request_retrain"),
         "audit": _keys("enabled dir key_file"),
         "good_pool": _keys("enabled dir every_n max_items max_score calibration_every_n calibration_max_items max_gb"),
-        "review": _keys("enabled dir band max_gb"),
+        "review": _keys("enabled dir band max_gb crops_dir"),
         "view_store": _keys("enabled dir keep_parts"),
     },
     "process": {

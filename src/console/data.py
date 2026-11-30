@@ -71,6 +71,7 @@ class ConsoleData:
         self.actions_db = str(Path(self.db_path).parent / "actions.db")
         self.components = process.get("components") or INJECTION_MOLDING_COMPONENTS
         self.status_path = (cfg.get("console") or {}).get("status_path", "data/live/camera_status.json")
+        self.learning_path = Path(self.status_path).with_name("learning.json")
         self.views_dir = Path((inspection.get("view_store") or {}).get("dir", "data/live/parts"))
         audit = inspection.get("audit") or {}
         self.audit_dir, self.audit_key = audit.get("dir", "data/audit"), audit.get("key_file")
@@ -560,6 +561,11 @@ class ConsoleData:
         rejects = sum(p["verdict"] == "fail" for p in judged)
         if len(judged) == 30 and rejects >= 4:
             out.append({"level": "warning", "title": "Reject rate rising", "text": f"{rejects} of the last 30 parts failed."})
+        learning = _read_json(self.learning_path)
+        if learning.get("escapes"):
+            out.append({"level": "critical", "title": "Defects the model passed",
+                        "text": f"People found {learning['escapes']} defective part(s) that the model passed. "
+                                "Check the model with known bad parts; retrain if it misses them."})
         missed = sum(p["verdict"] == "not_inspected" for p in parts[-30:])
         if missed:
             out.append({"level": "warning", "title": "Parts not inspected", "text": f"{missed} of the last 30 parts could not be judged."})

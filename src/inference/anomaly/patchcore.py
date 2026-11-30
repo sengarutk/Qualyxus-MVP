@@ -54,6 +54,7 @@ def greedy_coreset(features: torch.Tensor, fraction: float, *, projection_dim: i
 
 class PatchCoreDetector(AnomalyDetector):
     kind = "patchcore"
+    leave_one_out_capable = True
 
     def __init__(
         self,
@@ -103,19 +104,26 @@ class PatchCoreDetector(AnomalyDetector):
 
     # -------------------------------------------------------------- training
 
-    def _train(self, images: Sequence[np.ndarray], batch_size: int = 16, seed: int = 0, **_) -> dict[str, Any]:
-        chunks = []
+    def _train(self, images: Sequence[np.ndarray], batch_size: int = 16, seed: int = 0,
+               owners: Sequence[int] | None = None, **_) -> dict[str, Any]:
+        chunks, owner_chunks = [], []
         for start in range(0, len(images), batch_size):
             feats, _ = self._patch_features(images[start:start + batch_size])
             chunks.append(feats.cpu())  # the full bank is far larger than the final model
+            if owners is not None:   # which training image each patch came from
+                per_view = feats.shape[0] // len(images[start:start + batch_size])
+                owner_chunks.append(torch.tensor(owners[start:start + batch_size]).repeat_interleave(per_view))
         bank = torch.cat(chunks, dim=0)
+        owner = torch.cat(owner_chunks) if owner_chunks else None
         finite = torch.isfinite(bank).all(dim=1)
         if not bool(finite.all()):
             logger.warning("[PatchCore] Dropping %d non-finite patch features", int((~finite).sum()))
             bank = bank[finite]
+            owner = owner[finite] if owner is not None else None
         idx = greedy_coreset(bank, self.coreset_fraction, seed=seed, device=self.device).to(bank.device)
         # Round to the stored fp16 precision now, so calibration sees exactly the deployed bank.
         self.memory_bank = bank[idx].half().float().contiguous().to(self.device)
+        self._bank_owner = owner[idx].to(self.device) if owner is not None else None
         logger.info("[PatchCore/%s] Memory bank: %d patches (from %d) x %d dims",
                     self.backbone_name, self.memory_bank.shape[0], bank.shape[0], self.memory_bank.shape[1])
         return {"memory_bank": int(self.memory_bank.shape[0]), "backbone": self.backbone_name}
@@ -141,9 +149,33 @@ class PatchCoreDetector(AnomalyDetector):
         self._ensure_backbone()
         return (self.backbone_name, self.image_size, self.vit_layer, self.embed_dim, str(self.device))
 
+    def _leave_one_out_scores(self, images: Sequence[np.ndarray]) -> list[float]:
+        """Each training image scored against the memory without its own patches.
+
+        Its patches were also candidates when the memory was thinned out, so leaving them out
+        can only make it look less familiar: the threshold errs towards fewer false rejects.
+        """
+        if getattr(self, "_bank_owner", None) is None:
+            raise RuntimeError("leave-one-out scores need the training run that built this memory")
+        scores = []
+        for i, image in enumerate(images):
+            own = self._bank_owner == i
+            if self.preprocessor.active:
+                prepared = self.preprocessor.prepare(image)
+                tiles = [v.image for v in prepared.views]
+                feats, grid = self._patch_features(tiles)
+                parts = [self._score_features(f, grid, t.shape[:2], exclude=own)
+                         for f, t in zip(feats.chunk(len(tiles)), tiles, strict=True)]
+                scores.append(self.preprocessor.combine(prepared, parts)[0])
+            else:
+                feats, grid = self._patch_features([image])
+                scores.append(self._score_features(feats, grid, image.shape[:2], exclude=own)[0])
+        self._bank_owner = None     # only for this calibration; not part of the model
+        return scores
+
     @torch.inference_mode()
-    def _score_features(self, feats: torch.Tensor, grid: tuple[int, int], shape: tuple[int, int]
-                        ) -> tuple[float, np.ndarray]:
+    def _score_features(self, feats: torch.Tensor, grid: tuple[int, int], shape: tuple[int, int],
+                        exclude: torch.Tensor | None = None) -> tuple[float, np.ndarray]:
         h, w = grid
         best = None
         for start in range(0, self.memory_bank.shape[0], 8192):
@@ -152,6 +184,8 @@ class PatchCoreDetector(AnomalyDetector):
                 d = 1.0 - feats @ bank.T  # cosine distance on unit vectors
             else:
                 d = torch.cdist(feats, bank)
+            if exclude is not None:
+                d = d.masked_fill(exclude[start:start + 8192][None, :], float("inf"))
             chunk_min = d.min(dim=1).values
             best = chunk_min if best is None else torch.minimum(best, chunk_min)
         patch_map = best.view(1, 1, h, w)

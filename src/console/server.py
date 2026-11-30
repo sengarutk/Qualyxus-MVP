@@ -230,10 +230,11 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
         return done(actions.retraining, person, request_id, step == "approve", str(body.get("reason", "")))
 
     @app.post("/api/models/{recipe}/{step}")
-    def model(recipe: str, step: str, body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+    def model(recipe: str, step: str, role: str = "anomaly", body: dict = Body(default={}),
+              person=may(Permission.MANAGE_MODELS)):
         if step not in ("promote", "rollback"):
             raise HTTPException(status_code=404)
-        return done(actions.model, person, recipe, step, str(body.get("reason", "")))
+        return done(actions.model, person, recipe, step, str(body.get("reason", "")), role)
 
     @app.post("/api/review/{camera}/{item}")
     def review(camera: str, item: str, body: dict = Body(default={}), person=may(Permission.REVIEW_PARTS)):

@@ -124,6 +124,9 @@ def evaluate(segmenter, items, *, target_recall: float = 0.99) -> dict[str, Any]
 
 
 def main(argv=None) -> dict[str, Any]:
+    from src.system.logs import configure
+
+    configure()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--data", type=str, help="YOLO-seg dataset YAML (recipe yaml or data.yaml)")

@@ -101,4 +101,4 @@ svg { display: block; width: 100%; overflow: visible; } svg text { fill: var(--i
 @media (max-width: 640px) { .kpis, .views { grid-template-columns: repeat(2, 1fr); } .hl { grid-template-columns: 1fr; } }
 .in { padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); font: inherit; min-width: 180px; flex: 1 1 180px; }
 #login { display: grid; gap: 10px; max-width: 320px; } .seg button:disabled, .btn:disabled { opacity: .45; cursor: not-allowed; }
-.rv { grid-template-columns: repeat(6, minmax(0, 1fr)); } .rv .seg { margin-top: 6px; } @media (max-width: 1180px) { .rv { grid-template-columns: repeat(2, 1fr); } }
+.rv { grid-template-columns: repeat(6, minmax(0, 1fr)); } .rv .seg { margin-top: 6px; flex-wrap: nowrap; } .rv .seg .in { min-width: 0; } @media (max-width: 1180px) { .rv { grid-template-columns: repeat(2, 1fr); } }

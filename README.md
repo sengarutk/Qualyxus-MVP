@@ -132,12 +132,18 @@ copy the anchor off the box regularly.
 The right anomaly model differs by product (measured below), so it is chosen per recipe by
 `src.inference.anomaly.benchmark`. Candidates are ranked by **false-reject rate at zero
 escapes** (FRR @ 100% defect recall), then FRR @ 99%, AU-PRO and image AUROC, within an
-optional latency budget. Thresholds are set by **split-conformal calibration** on held-out
-good parts, a distribution-free bound on the false-reject rate; with `--confidence 0.9`
+optional latency budget. Thresholds are set by **split-conformal calibration** on good parts
+the model has not seen, a distribution-free bound on the false-reject rate. PatchCore uses
+**leave-one-out** calibration: every good image trains the model, and each is scored against
+the memory without its own patches, so the threshold comes from all of them (Dinomaly holds
+back a fifth); with `--confidence 0.9`
 the bound holds for *this* deployed model with 90% probability rather than on average
 (needs ~230 held-out good images for a 1% target). Every part's verdict
 feeds **model-health monitoring** (score drift and reject-rate excess, no labels needed),
-and borderline parts go to a **review queue** whose labels become audits and typing data.
+and borderline parts go to a **review queue**. Every 10 minutes the parts people judged there
+become audits for the process model and named examples per product; with 5 examples each of
+two defect types, a **defect-naming model** is trained and offered as a shadow to promote in
+the console. A defect the model passed raises a critical alarm.
 Dinomaly and PatchCore models export to **ONNX** (`src.inference.anomaly.export`) with a
 numerical parity check (and, with `--calibration-images`, a threshold re-derived on the
 exported model's own scores), served with ONNX Runtime (TensorRT/CUDA providers when installed).
@@ -149,10 +155,16 @@ small defects on large parts are not lost to resizing. Maps are warped back to c
 coordinates. A score-level **ensemble** (`ensemble_dinomaly_patchcore_s`) fuses Dinomaly and
 PatchCore with robust per-model normalisation from a disjoint half of the hold-out set.
 
-Benchmark on real data (VisA, CC BY 4.0) - results are written to `reports/anomaly_benchmark_visa.md`:
+**Measured on public data** (all of VisA and MVTec AD, `reports/benchmark_stage5.md`): on 21
+categories held out from every decision, with the model chosen on validation data, a mean
+**0.85** of defective parts caught (median 0.95), with **2.1%** of good parts rejected against
+a 1% target; 0.73 on the held-out VisA categories. Below about 100 good parts the 1% target
+cannot be met, and 10 to 25 is not usable. These are other products' images, not a real line.
 
 ```bash
-python -m src.inference.anomaly.benchmark --visa data/benchmarks/visa_raw --categories pcb1,capsules --select
+python scripts/benchmark_suite.py --visa <visa_root> --mvtec <mvtec_ad_root>   # resumable; one process per run
+python scripts/benchmark_suite.py --visa <visa_root> --dev-only --shots 10,25,50,100 --candidates patchcore_dinov2_s+loo
+python -m src.inference.anomaly.benchmark --visa <visa_root> --categories pcb1,capsules --validation --select
 ```
 
 Train the anomaly model on images of **good** parts only:

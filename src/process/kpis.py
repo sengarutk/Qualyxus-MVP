@@ -16,6 +16,8 @@ import numpy as np
 from src.process.models import FAIL, PASS
 from src.process.store import ProcessStore
 
+QUIET_MARGIN = 20     # cycles before a defect that are not counted as quiet
+
 
 def compute_kpis(
     store: ProcessStore,
@@ -120,6 +122,19 @@ def compute_kpis(
                 if first_flag_ts is not None:
                     leads_seconds.append(max(0.0, float(r["ts"]) - float(first_flag_ts)))
             quiet = 0
+    # A warning is worth only as much as it is rare: the share of quiet cycles that were flagged too.
+    quiet_flags = quiet_total = 0
+    for machine in {c["machine_id"] for c in cycles.values()}:
+        ordered = sorted((c for c in cycles.values() if c["machine_id"] == machine), key=lambda c: c["ts"])
+        fails = [i for i, c in enumerate(ordered) if c["verdict"] == FAIL]
+        for i, c in enumerate(ordered):
+            if c["verdict"] == FAIL or any(0 < f - i <= QUIET_MARGIN for f in fails):
+                continue
+            pred = predictions.get(c["cycle_id"])
+            if pred:
+                quiet_total += 1
+                quiet_flags += pred["decision"] != "ok"
+    kpis["quiet_cycles_flagged"] = round(quiet_flags / quiet_total, 5) if quiet_total else None
     kpis["defect_episodes"] = len(leads_cycles)
     kpis["episodes_with_warning"] = sum(1 for c in leads_cycles if c > 0)
     kpis["median_warning_cycles"] = float(np.median(leads_cycles)) if leads_cycles else None

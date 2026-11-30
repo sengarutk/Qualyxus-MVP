@@ -205,6 +205,7 @@ def main(argv=None) -> dict:
             "evaluation_phase_auc_vs_ground_truth": risk_auc,
             "median_warning_cycles": kpis.get("median_warning_cycles"),
             "defect_episodes_with_warning": f"{kpis.get('episodes_with_warning')}/{kpis.get('defect_episodes')}",
+            "quiet_cycles_flagged": kpis.get("quiet_cycles_flagged"),
         },
         "scrap": {
             "learning_phase_rate": _rate(ln["true_defects"], ln["parts"]),

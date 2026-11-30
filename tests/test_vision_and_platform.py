@@ -123,3 +123,31 @@ def test_healthy_or_absent_database_is_left_alone(tmp_path):
     conn.close()
     assert set_aside_if_corrupt(db) is None and db.exists()
     assert set_aside_if_corrupt(tmp_path / "gone.db") is None
+
+
+def test_patchcore_leave_one_out_calibrates_on_every_good_image():
+    from src.inference.anomaly.patchcore import PatchCoreDetector
+
+    goods = [render_part(320, 240, None, seed=100 + i) for i in range(30)]
+    det = PatchCoreDetector(backbone="resnet18", image_size=160)
+    cal = det.fit(goods, calibrate_on="leave_one_out")
+    assert cal["calibrated_on"] == "leave_one_out" and cal["n_train"] == 30 and cal["n_holdout"] == 30
+    assert det._bank_owner is None                       # not kept with the model
+    # Leaving an image's own patches out can only make it look less familiar.
+    # (training shuffles the images, so compare in sorted order: that holds whatever the order)
+    plain = sorted(s for i in range(0, 30, 10) for s, _ in det.infer_batch(goods[i:i + 10]))
+    assert all(loo >= p - 1e-6 for loo, p in zip(sorted(det.last_holdout_scores), plain, strict=True))
+    assert sorted(det.last_holdout_scores)[-1] > plain[-1]
+    assert sum(det.predict(render_part(320, 240, None, seed=700 + i)).is_anomalous for i in range(8)) == 0
+    assert sum(det.predict(render_part(320, 240, "flash", seed=900 + i)).is_anomalous for i in range(5)) >= 4
+
+
+def test_leave_one_out_refused_where_it_is_not_possible():
+    from src.inference.anomaly.dinomaly import DinomalyDetector
+
+    with pytest.raises(ValueError, match="leave-one-out"):
+        DinomalyDetector.__new__(DinomalyDetector).fit([np.zeros((8, 8, 3), np.uint8)] * 10, calibrate_on="leave_one_out")
+
+
+def test_patchcore_calibrates_leave_one_out_by_default(detector):
+    assert detector.calibration["calibrated_on"] == "leave_one_out" and detector.calibration["n_train"] == 30

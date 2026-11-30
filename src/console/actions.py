@@ -13,7 +13,7 @@ from typing import Any
 
 from src.inference.audit_log import record_person
 from src.inference.labeling import prioritise, review_items
-from src.inference.model_registry import VisionModelRegistry
+from src.inference.model_registry import ROLES, VisionModelRegistry
 from src.operations.action_tracker import ActionTracker
 from src.process.store import MAINTENANCE, PROCESS_CHANGE
 
@@ -54,15 +54,28 @@ class ConsoleActions:
             requests = [{k: r.get(k) for k in ("id", "recipe", "camera_id", "reason", "status", "decided_by", "created_ts")}
                         for r in registry.requests() if r["status"] in ("pending", "approved")]
             for row in registry.overview():
-                if row["role"] == "anomaly":
-                    report = registry.shadow_report(row["recipe"], review_dir=self.review_dir) if row["shadow"] else None
-                    models.append({**{k: row[k] for k in ("recipe", "active", "shadow", "versions", "last_change")},
-                                   "shadow_report": report})
+                report = (registry.shadow_report(row["recipe"], review_dir=self.review_dir)
+                          if row["shadow"] and row["role"] == "anomaly" else None)
+                shadow = registry.manifest(row["recipe"], row["role"])["versions"].get(row["shadow"] or "", {})
+                models.append({**{k: row[k] for k in ("recipe", "role", "active", "shadow", "versions", "last_change")},
+                               "shadow_report": report, "shadow_metrics": shadow.get("metrics"),
+                               "shadow_notes": shadow.get("notes")})
         waiting = prioritise(review_items(self.review_dir)) if self.review_dir.exists() else []
         review = [{"id": i["id"], "camera": i.get("camera_id"), "ts": i.get("ts"), "score": i.get("normalized_score"),
-                   "verdict": i.get("model_verdict"), "cycle_id": i.get("cycle_id")} for i in waiting[:24]]
+                   "verdict": i.get("model_verdict"), "cycle_id": i.get("cycle_id"),
+                   "suggested": i.get("predicted_type") if i.get("predicted_type") not in (None, "anomaly") else None}
+                  for i in waiting[:24]]
         return {"actions": actions, "requests": requests, "models": models, "review": review,
+                "defect_types": self.defect_types(),
                 "review_waiting": len(waiting), "machines": self.data.machines}
+
+    def defect_types(self) -> list[str]:
+        """Names people have used before, so the same defect is not given five spellings."""
+        crops = Path((self.cfg.get("inspection") or {}).get("review", {}).get("crops_dir", "data/labels/defect_crops"))
+        if not crops.exists():
+            return []
+        return sorted({d.name for recipe in crops.iterdir() if recipe.is_dir() and not recipe.name.startswith("_")
+                       for d in recipe.iterdir() if d.is_dir()})
 
     def _review_path(self, camera: str, item: str) -> Path | None:
         if not _NAME.match(camera) or not _NAME.match(item):
@@ -149,19 +162,19 @@ class ConsoleActions:
         registry.decide(request_id, approve=approve, by=person[0], note=reason)
         return {"ok": True}
 
-    def model(self, person: Person, recipe: str, step: str, reason: str) -> dict[str, Any] | None:
+    def model(self, person: Person, recipe: str, step: str, reason: str, role: str = "anomaly") -> dict[str, Any] | None:
         registry, reason = self._registry(), self._reason(reason)
-        if recipe not in registry.recipes():
+        if recipe not in registry.recipes() or role not in ROLES:
             return None
-        before = registry.manifest(recipe, "anomaly")
+        before = registry.manifest(recipe, role)
         if step == "promote" and not before.get("shadow"):
             raise ActionError("There is no shadow model to promote")
-        if step == "rollback" and registry.earlier_version(recipe, "anomaly") is None:
+        if step == "rollback" and registry.earlier_version(recipe, role) is None:
             raise ActionError("There is no earlier model to go back to")
-        self._record(person, f"model_{step}", f"{recipe}/anomaly", reason, version=before.get("shadow"),
+        self._record(person, f"model_{step}", f"{recipe}/{role}", reason, version=before.get("shadow"),
                      replaces=before.get("active"))
         version = (registry.promote if step == "promote" else registry.rollback)(
-            recipe, "anomaly", by=person[0], reason=reason)
+            recipe, role, by=person[0], reason=reason)
         return {"ok": True, "version": version}
 
     def review(self, person: Person, camera: str, item: str, verdict: str, defect_type: str | None) -> dict[str, Any] | None:
@@ -170,6 +183,9 @@ class ConsoleActions:
             return None
         if verdict not in ("pass", "fail"):
             raise ActionError("Say whether the part was good or bad")
+        defect_type = (defect_type or "").strip()[:60] or None
+        if verdict == "fail" and defect_type is None:
+            raise ActionError("Name the defect, so the system can learn it")
         meta = json.loads(path.read_text(encoding="utf-8"))
         if (meta.get("review") or {}).get("verdict"):
             raise ActionError("This part was already reviewed")

@@ -4,6 +4,7 @@ Commit `0d06b82`. Nothing was changed during this audit. Stage 1 (marked fixed) 
 Stage 2 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test_true_numbers.py`.
 Stage 4 (marked fixed or partly) was done on 2026-11-25; its tests are in `tests/test_platform.py`. The audit's probe script was replaced by the four test files and removed.
 Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test_real_camera.py`. A11 also needs the plant's PLC program to copy the sequence register to the acknowledge register.
+Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/benchmark_stage5.md`, tests in `tests/test_learning.py` and `tests/test_vision_and_platform.py`.
 
 **Evidence labels**
 - **P**: proven by running it (a probe failed, or it was measured)
@@ -76,20 +77,20 @@ Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test
 | # | Gap | Evidence | Effort |
 |---|---|---|---|
 | ~~C1~~ fixed | **The "six faces" in the demo are the same face** (0.90 to 0.94 alike). One model is shared by all views; real faces differ and each needs its own. | P | M |
-| C2 | Full VisA is 4 of 12 categories. MVTec AD, AD 2 and LOCO not run. | C | L |
-| C3 | Catch rate at the real limit is 35 to 90%, the main AI weakness. | C | L |
-| C4 | Early warning is weak: 16 of 60 episodes, median lead zero. | C | L |
+| ~~C2~~ fixed | Full VisA is 4 of 12 categories. MVTec AD, AD 2 and LOCO not run. *All 12 VisA and all 15 MVTec AD categories now run, 6 for development and 21 held out; AD 2 and LOCO still not.* | C | L |
+| C3 partly | Catch rate at the real limit is 35 to 90%, the main AI weakness. *Now measured on 21 held-out categories: mean 0.85, median 0.95, with 2.1% of good parts rejected against a 1% target (see below).* | P | L |
+| C4 partly | Early warning is weak: 16 of 60 episodes, median lead zero. *Measured against its ceiling; a look-ahead model failed in the closed loop and is not used.* | P | L |
 | C5 | No industrial camera support: GigE Vision, USB3 Vision, GenICam, hardware trigger, strobe, exposure control. | C | L, HW |
 | C6 | No FOCAS, MTConnect, Siemens S7, EtherNet/IP or PROFINET; no accelerometer; 20 Hz only. | C | L, HW |
 | C7 | Never run on a real PLC, Jetson, camera or line. No run longer than minutes. | C | HW |
-| C8 | Several hundred good parts needed, plus 600 or more to calibrate six views. Competitors claim 20 to 30. | C | L |
+| C8 partly | Several hundred good parts needed, plus 600 or more to calibrate six views. Competitors claim 20 to 30. *Measured: about 100 for the false-reject target, several hundred for the full catch rate; PatchCore now trains and calibrates on all of them.* | P | L |
 | C9 | No operator screens for changeover, training, calibration, review or approving a model; all command line. `set_recipe` has no caller. | C | L |
 | C10 | No part-code reading (barcode, DataMatrix), so part identity is inferred from time. | C | M |
 | C11 | No measurement or gauging, and no logical checks (count, presence, position). | J | L |
 | C12 | No gauge study (MSA), limit samples or daily check-part routine, which IATF 16949 plants expect. | J | M |
 | C13 | Pixel sizes are not calibrated to mm, so "smallest defect" cannot be stated. | C | M, HW |
-| C14 | Defect naming is unused: everything shows as "Anomaly". | C | M |
-| C15 | Reviewed parts are not fed back automatically; a command must be run. | C | M |
+| ~~C14~~ fixed | Defect naming is unused: everything shows as "Anomaly". | C | M |
+| ~~C15~~ fixed | Reviewed parts are not fed back automatically; a command must be run. | C | M |
 | C16 | No SPC export, shift report, MES or ERP link. Compliance reports exist but nothing calls them and they are untested. | C | M |
 | C17 | No Jetson or TensorRT build, and no benchmark. | C | L, HW |
 | C18 | Mechanical design not reviewed: no CAD in the repo. | C | HW |
@@ -179,6 +180,16 @@ Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test
 - **Removed:** the Streamlit dashboard, RCA, ESG, compliance-report, federated-learning and old YOLO tools (about 14,000 lines). They are in git history before this stage.
 - The console's sign-ins are kept in memory: restarting it signs everyone out.
 
+## Limits that remain after stage 5
+
+- **C3, the 1% promise:** over the 21 held-out categories, 19 of 918 good parts were rejected (2.1%), within 1% on 12 of 21. Most of it is MVTec, where the good test images score higher than the training ones (carpet, leather, grid, wood, zipper: the level moved, the ranking did not, AUROC 0.99 to 1.00). On a line that is drift: the score monitor must watch it and the model be recalibrated on the line's own parts.
+- **C3, Dinomaly on small products:** it calibrates on a fifth of the good images, 10 to 63 on MVTec, too few for 1%. Carpet: every defect separated from every good part, yet 4 of 28 good parts rejected. Validation still picks it in 19 of 21 categories, because it ranks best.
+- **C3, choice by validation** missed once: on screw it picked PatchCore (0.18 caught) over Dinomaly (0.87).
+- **C3, hardest products:** macaroni (0.31 held out, 0.04 in development) and screw. Tiles with leave-one-out were not tested: they need about 9 GB of RAM at peak, more than the laptop has. Ensembles not run.
+- **C8:** 10 to 25 good parts is not usable (31% good parts rejected on candle, or nothing caught when one unusual good image sets the threshold). Below 99 images 1% cannot be promised. "20 to 30 parts" must not be claimed. An unusual training image should be flagged for a person to check.
+- **C4:** on the simulator, one cycle ahead: 33 of 125 defect episodes flagged by the product, 53 by a 10-cycle look-ahead model, 68 by the simulator's own defect probability (the ceiling), at 5% of quiet cycles flagged. The look-ahead model gave no gain in the closed loop and broke its alarm budget, so it is not used. Simulation only.
+- **C14, C15:** reviews are taken up every 10 minutes: each becomes an audit for the process model, a named defect becomes an example for its product, and with 5 examples each of two types a naming model is trained and offered as a shadow for a person to promote. Escapes raise a critical alarm. Retraining the pass/fail model still needs a person's approval. Not yet used by a real operator.
+
 ## What held up
 
 - Across 18 imaging conditions the model passed **no defective part** (0 of 360): it failed by rejecting good parts.
@@ -192,7 +203,7 @@ Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test
 2. **Stage 2: true numbers and data** (B1 to B9, B11 to B13, B18 to B24): about a week and a half.
 3. **Stage 3: ready for a real camera** (A1, A8, B10, B14 to B17, B25, B28 to B30, C1): about two weeks.
 4. **Stage 4: platform** (B26, B27, D, E, F): about two weeks.
-5. **Stage 5: AI strength** (C2 to C4, C8, C14, C15): ongoing, needs a stable GPU.
+5. **Stage 5: AI strength** (C2 to C4, C8, C14, C15): done 2026-11-30; C3, C4 and C8 improved and measured, not solved.
 6. **With funding or hardware** (C5 to C7, C13, C17, C18).
 
 No audit finds everything. These are the faults found with the methods above; real hardware will reveal more.

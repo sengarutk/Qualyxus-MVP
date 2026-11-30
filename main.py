@@ -15,6 +15,7 @@ from src.analytics.vlm_narrator import VLMNarrator
 from src.fleet.historian import PredictiveHistorian
 from src.system.alerts import AlertSender
 from src.system.logs import configure as configure_logs
+from src.inference.learning import ReviewLearner
 from src.system.retention import RetentionWorker
 from src.process.service import ProcessIntelligenceService
 from src.process.sources import build_cycle_sources
@@ -89,6 +90,8 @@ class CoreOrchestrator:
                                          event_logger=self.event_logger)
 
         line = str((self.config.get("process", default={}) or {}).get("line_id") or "Qualyxus")
+        self.learner = ReviewLearner(self.config.get("inspection", default={}) or {},
+                                     process_service=self.process_service)
         self.alerts = AlertSender(self.config.get("alerts", default={}) or {}, line, self.camera_manager.health_problems)
 
         # Centralized lifecycle event to coordinate thread-safe shutdowns
@@ -115,6 +118,7 @@ class CoreOrchestrator:
         await self.camera_manager.start(loop)
         self.retention.start()
         self.alerts.start()
+        self.learner.start()
         
         # Spawn background execution daemons
         logger.info("[Main] Spawning background execution daemons...")
@@ -166,6 +170,7 @@ class CoreOrchestrator:
         
         self.retention.stop()
         self.alerts.stop()
+        self.learner.stop()
         # Stage 1: Halt Ingestion. CameraManager joins the capture workers first (no new frames),
         # then stops the shared inference multiplexer, then drains its disk/reflex writers.
         # It blocks on thread joins, so it runs off the event loop.

@@ -155,11 +155,29 @@ class ReviewQueue:
         return known[0], known[1]
 
 
+def defect_crop(image: np.ndarray, bbox, pad: float = 0.25) -> np.ndarray:
+    """The defect with some of its surroundings; the whole image when the model gave no box."""
+    if not bbox:
+        return image
+    x1, y1, x2, y2 = (int(v) for v in bbox)
+    h, w = image.shape[:2]
+    px, py = int((x2 - x1) * pad) + 8, int((y2 - y1) * pad) + 8
+    crop = image[max(0, y1 - py):min(h, y2 + py), max(0, x1 - px):min(w, x2 + px)]
+    return crop if crop.size else image
+
+
 def ingest_reviews(directory: str | Path, *, process_service=None, crops_dir: str | Path | None = None) -> dict[str, int]:
-    """Turn reviewed queue items into audits (process ground truth) and typing crops."""
-    stats = collections.Counter()
+    """Turn reviewed queue items into audits (process ground truth) and typing crops.
+
+    Crops go to ``crops_dir/<recipe>/<defect type>/``, cut around the model's box, so each
+    product's types are learnt from its own parts. Safe to run again: an item is used once.
+    """
+    stats: collections.Counter = collections.Counter()
     for meta_path in sorted(Path(directory).rglob("*.json")):
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
         review = meta.get("review") or {}
         verdict = review.get("verdict")
         if verdict not in ("pass", "fail") or meta.get("ingested"):
@@ -171,11 +189,18 @@ def ingest_reviews(directory: str | Path, *, process_service=None, crops_dir: st
         if crops_dir and verdict == "fail" and review.get("defect_type"):
             img = cv2.imread(str(meta_path.with_suffix(".png")))
             if img is not None:
-                out = Path(crops_dir) / str(review["defect_type"])
+                out = Path(crops_dir) / _safe_name(meta.get("recipe") or "default") / _safe_name(review["defect_type"])
                 out.mkdir(parents=True, exist_ok=True)
-                cv2.imwrite(str(out / f"{meta['id']}.png"), img)
-                stats["typing_crops"] += 1
-        stats[f"model_{'correct' if verdict == meta.get('model_verdict') else 'wrong'}"] += 1
+                if cv2.imwrite(str(out / f"{meta['id']}.png"), defect_crop(img, meta.get("bbox"))):
+                    stats["typing_crops"] += 1
+        right = verdict == meta.get("model_verdict")
+        stats[f"model_{'correct' if right else 'wrong'}"] += 1
+        if not right:
+            stats["escapes" if verdict == "fail" else "false_rejects"] += 1
         meta["ingested"] = time.time()
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return dict(stats)
+
+
+def _safe_name(text: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in str(text).strip().lower())[:60] or "unnamed"
