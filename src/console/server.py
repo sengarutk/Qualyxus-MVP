@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from src.console.actions import ActionError, ConsoleActions
 from src.console.data import ConsoleData
 from src.operations.auth import SESSION_S, UserStore
+from src.operations import reports
 from src.operations.rbac import Permission, permissions_of
 from src.system.tls import check_exposure
 
@@ -248,6 +249,40 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
     def review(camera: str, item: str, body: dict = Body(default={}), person=may(Permission.REVIEW_PARTS)):
         return done(actions.review, person, camera, item, str(body.get("verdict", "")),
                     str(body.get("defect_type", "")) or None)
+
+    def window(back: int | None, start: float | None, end: float | None) -> tuple[str, float, float]:
+        if start is not None and end is not None:
+            if not 0 < end - start <= 31 * 86400:
+                raise HTTPException(status_code=400, detail="Choose a window of up to 31 days")
+            return "", float(start), float(end)
+        if back is None or not 0 <= back <= 90:
+            raise HTTPException(status_code=400, detail="Say which shift: 0 is the current one")
+        return reports.shift_window(cfg, back=back)
+
+    @app.get("/api/shifts", dependencies=api)
+    def shifts():
+        return [dict(zip(("name", "start", "end"), reports.shift_window(cfg, back=b), strict=True)) | {"back": b}
+                for b in range(0, 9)]
+
+    @app.get("/api/report/shift", dependencies=api)
+    def shift_report(back: int | None = 0, start: float | None = None, end: float | None = None):
+        name, t0, t1 = window(back, start, end)
+        return reports.shift_report(data, t0, t1, name=name)
+
+    @app.get("/report/shift.html", dependencies=api)
+    def shift_report_page(back: int | None = 0, start: float | None = None, end: float | None = None):
+        name, t0, t1 = window(back, start, end)
+        return HTMLResponse(reports.shift_report_html(reports.shift_report(data, t0, t1, name=name)))
+
+    @app.get("/export/{what}.csv", dependencies=api)
+    def export(what: str, back: int | None = 0, start: float | None = None, end: float | None = None):
+        if what not in ("parts", "cycles"):
+            raise HTTPException(status_code=404)
+        name, t0, t1 = window(back, start, end)
+        text = (reports.parts_csv if what == "parts" else reports.cycles_csv)(data, t0, t1)
+        stamp = time.strftime("%Y%m%d_%H%M", time.localtime(t0))
+        return Response(text, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="qualyxus_{what}_{stamp}.csv"'})
 
     @app.get("/api/products", dependencies=api)
     def products():

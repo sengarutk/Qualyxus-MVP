@@ -91,7 +91,7 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 | C13 | Pixel sizes are not calibrated to mm, so "smallest defect" cannot be stated. | C | M, HW |
 | ~~C14~~ fixed | Defect naming is unused: everything shows as "Anomaly". | C | M |
 | ~~C15~~ fixed | Reviewed parts are not fed back automatically; a command must be run. | C | M |
-| C16 | No SPC export, shift report, MES or ERP link. Compliance reports exist but nothing calls them and they are untested. | C | M |
+| C16 partly | No SPC export, shift report, MES or ERP link. Compliance reports exist but nothing calls them and they are untested. *Shift report (printable, kept for every finished shift), parts and machine-cycle CSV, every part's result pushed to an MES (signed, none lost while it is down) or pulled by token. Not yet: Q-DAS DFQ, OPC UA or MQTT results for MES.* | C | M |
 | C17 | No Jetson or TensorRT build, and no benchmark. | C | L, HW |
 | C18 | Mechanical design not reviewed: no CAD in the repo. | C | HW |
 

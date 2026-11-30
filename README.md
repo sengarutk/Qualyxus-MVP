@@ -189,6 +189,18 @@ python -m src.inference.segmentation.train --data data/processed/active_recipe.y
 python -m src.inference.defect_typing --crops data/labels/defect_crops --out models/typing/<recipe>.joblib
 ```
 
+### Reports and plant systems
+
+- **Shift report**: parts, first-pass yield, rejects by defect and view, hour by hour, process
+  signals (beyond 3σ of healthy, Cpk where spec limits are set), machine health, what people
+  changed and the audit trail's state. Printable from the console (Quality tab); each finished
+  shift's report is kept in `data/reports/shifts/` (shifts in `reports.shifts`).
+- **Exports**: one row per part, one row per machine cycle, as CSV with local times and offset.
+- **MES / ERP**: every part's result is POSTed to `mes.url` (HTTPS, bearer token, HMAC-signed
+  body), in order, and none are lost while the receiver is down; a console alarm shows when it
+  falls behind. An MES can also pull `/export/parts.csv` and `/api/report/shift` with the
+  console's read token (`QUALYXUS_API_TOKEN`).
+
 ### Model operations
 
 | Concern | What happens | Tooling |

@@ -107,3 +107,4 @@ svg { display: block; width: 100%; overflow: visible; } svg text { fill: var(--i
 .job { padding: 6px 0; border-top: 1px solid var(--line); } .job p { margin: 4px 0; } .bad { color: var(--crit); }
 .in.num { width: 76px; flex: 0 0 auto; }
 .file { display: inline-block; margin-top: 6px; color: var(--s1); cursor: pointer; } .file input { display: block; margin-top: 4px; }
+a.btn { color: inherit; text-decoration: none; display: inline-block; }

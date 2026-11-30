@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 import logging
 import os
 import signal
@@ -18,6 +19,8 @@ from src.system.logs import configure as configure_logs
 from src.inference.learning import ReviewLearner
 from src.operations.jobs import JobQueue, JobWorker
 from src.operations.line_control import LineFollower, control_path
+from src.operations.mes import MesPusher
+from src.operations.reports import ShiftArchiver
 from src.system.retention import RetentionWorker
 from src.process.service import ProcessIntelligenceService
 from src.process.sources import build_cycle_sources
@@ -104,6 +107,8 @@ class CoreOrchestrator:
                                gpu_fraction=float(jobs_cfg.get("gpu_fraction", 0.5)),
                                work_dir=jobs_cfg.get("work_dir", "models/anomaly/candidates"))
                      if jobs_cfg.get("enabled", True) else None)
+        self.mes = MesPusher(self.config.raw, state_path=Path(self.camera_manager.status_path).with_name("mes.json"))
+        self.shift_reports = ShiftArchiver(self.config.raw)
         self.alerts = AlertSender(self.config.get("alerts", default={}) or {}, line, self.camera_manager.health_problems)
 
         # Centralized lifecycle event to coordinate thread-safe shutdowns
@@ -132,6 +137,8 @@ class CoreOrchestrator:
         self.alerts.start()
         self.learner.start()
         self.line_follower.start()
+        self.mes.start()
+        self.shift_reports.start()
         if self.jobs is not None:
             self.jobs.start()
         
@@ -187,6 +194,8 @@ class CoreOrchestrator:
         self.alerts.stop()
         self.learner.stop()
         self.line_follower.stop()
+        self.mes.stop()
+        self.shift_reports.stop()
         if self.jobs is not None:
             self.jobs.stop()
         # Stage 1: Halt Ingestion. CameraManager joins the capture workers first (no new frames),

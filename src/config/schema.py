@@ -77,6 +77,8 @@ SCHEMA: dict[str, Any] = {
                      client_id spool_path"""),
     "console": _keys("status_path users_file"),
     "jobs": _keys("enabled dir gpu_fraction every_s work_dir"),
+    "mes": _keys("url token_env secret_env every_s batch settle_s allow_http"),
+    "reports": {**_keys("dir"), "shifts": [_keys("name start")]},
     "alerts": {**_keys("webhook webhook_token_env command hold_s repeat_s"),
                "email": _keys("host port starttls username password_env from to")},
 }

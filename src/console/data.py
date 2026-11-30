@@ -561,6 +561,12 @@ class ConsoleData:
         rejects = sum(p["verdict"] == "fail" for p in judged)
         if len(judged) == 30 and rejects >= 4:
             out.append({"level": "warning", "title": "Reject rate rising", "text": f"{rejects} of the last 30 parts failed."})
+        mes = _read_json(Path(self.status_path).with_name("mes.json"))
+        if mes.get("oldest_waiting") and mes.get("last_error_ts", 0) > mes.get("last_ok", 0) \
+                and time.time() - float(mes["oldest_waiting"]) > 600:
+            out.append({"level": "warning", "title": "Results not reaching the MES",
+                        "text": f"{mes.get('backlog', 0)} parts waiting ({mes.get('last_error', 'no answer')}). "
+                                "None are lost: they are sent when it answers."})
         learning = _read_json(self.learning_path)
         if learning.get("escapes"):
             out.append({"level": "critical", "title": "Defects the model passed",
