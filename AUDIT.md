@@ -84,7 +84,7 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 | C6 | No FOCAS, MTConnect, Siemens S7, EtherNet/IP or PROFINET; no accelerometer; 20 Hz only. | C | L, HW |
 | C7 | Never run on a real PLC, Jetson, camera or line. No run longer than minutes. | C | HW |
 | C8 partly | Several hundred good parts needed, plus 600 or more to calibrate six views. Competitors claim 20 to 30. *Measured: about 100 for the false-reject target, several hundred for the full catch rate; PatchCore now trains and calibrates on all of them.* | P | L |
-| C9 | No operator screens for changeover, training, calibration, review or approving a model; all command line. `set_recipe` has no caller. | C | L |
+| C9 partly | No operator screens for changeover, training, calibration, review or approving a model; all command line. `set_recipe` has no caller. *Products tab: changeover, collecting good parts per view, training on the station, promoting; approved retraining now runs by itself. Recalibration still by command.* | C | L |
 | C10 | No part-code reading (barcode, DataMatrix), so part identity is inferred from time. | C | M |
 | C11 | No measurement or gauging, and no logical checks (count, presence, position). | J | L |
 | C12 | No gauge study (MSA), limit samples or daily check-part routine, which IATF 16949 plants expect. | J | M |

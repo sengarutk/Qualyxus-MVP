@@ -102,3 +102,8 @@ svg { display: block; width: 100%; overflow: visible; } svg text { fill: var(--i
 .in { padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); font: inherit; min-width: 180px; flex: 1 1 180px; }
 #login { display: grid; gap: 10px; max-width: 320px; } .seg button:disabled, .btn:disabled { opacity: .45; cursor: not-allowed; }
 .rv { grid-template-columns: repeat(6, minmax(0, 1fr)); } .rv .seg { margin-top: 6px; flex-wrap: nowrap; } .rv .seg .in { min-width: 0; } @media (max-width: 1180px) { .rv { grid-template-columns: repeat(2, 1fr); } }
+.pv { border-top: 1px solid var(--line); padding: 8px 0; } .pv:first-of-type { border-top: 0; }
+.prog { height: 6px; background: var(--band); border-radius: 3px; margin: 4px 0 8px; overflow: hidden; } .prog i { display: block; height: 100%; background: var(--good); }
+.job { padding: 6px 0; border-top: 1px solid var(--line); } .job p { margin: 4px 0; } .bad { color: var(--crit); }
+.in.num { width: 76px; flex: 0 0 auto; }
+.file { display: inline-block; margin-top: 6px; color: var(--s1); cursor: pointer; } .file input { display: block; margin-top: 4px; }

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -34,8 +35,10 @@ def write_config(work: Path) -> Path:
     cfg = {k: v for k, v in cfg.items() if not k.startswith("x-")}
     cfg["extends"] = str(ROOT / "config.yaml")
     cfg["process"] = {"models_dir": "process_models", "simulator": {"seed": LIVE_SEED, "time_scale": TIME_SCALE}}
-    cfg["inspection"] = {**cfg["inspection"], "view_store": {"keep_parts": 400}}
+    # Models trained in the demo stay in the demo folder (models/ is the project's, linked here).
+    cfg["inspection"] = {**cfg["inspection"], "view_store": {"keep_parts": 400}, "registry_dir": "registry"}
     cfg["cameras"] = [{**camera, "inject_defect_every": 0} for camera in cfg["cameras"]]
+    cfg["jobs"] = {"work_dir": "candidates"}     # never into the project's models/, which is linked here
     path = work / "config.yaml"
     path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     return path
@@ -112,6 +115,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--work", default=str(Path.home() / ".qualyxus" / "console_demo"))
     parser.add_argument("--port", type=int, default=8600)
+    parser.add_argument("--users", default=None,
+                        help="Accounts file to copy in (python -m src.operations.auth), so changes can be tried")
     args = parser.parse_args()
     work = Path(args.work).resolve() / time.strftime("run-%Y%m%d-%H%M%S")
     work.mkdir(parents=True)
@@ -120,6 +125,9 @@ def main() -> int:
     os.environ.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONPATH": str(ROOT),
                        "QUALYXUS_BACKBONE_DIR": str(ROOT / "models" / "backbones")})
     config = write_config(work)
+    if args.users:
+        (work / "secrets").mkdir(mode=0o700)
+        shutil.copy(args.users, work / "secrets" / "users.json")
     os.environ["CONFIG_PATH"] = str(config)
 
     from src.config.config import Config

@@ -46,7 +46,7 @@ SCHEMA: dict[str, Any] = {
     "inspection": {
         **_keys("""enabled recipe recipe_from_scalar registry_dir reload_check_s max_cached_recipes max_frame_age_s
                    max_inspect_s max_inspection_backlog expect_part_per_cycle view_timeout_s
-                   on_frames off_frames"""),
+                   on_frames off_frames teach_dir"""),
         **_MODELS,
         "recipes": {"*": _MODELS},
         "shadow": _keys("enabled"),
@@ -76,6 +76,7 @@ SCHEMA: dict[str, Any] = {
     "mqtt": _keys("""uplink_enabled host port use_tls allow_insecure ca_certs certfile keyfile username password_env
                      client_id spool_path"""),
     "console": _keys("status_path users_file"),
+    "jobs": _keys("enabled dir gpu_fraction every_s work_dir"),
     "alerts": {**_keys("webhook webhook_token_env command hold_s repeat_s"),
                "email": _keys("host port starttls username password_env from to")},
 }

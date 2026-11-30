@@ -33,6 +33,7 @@ STATIC = Path(__file__).parent / "static"
 _SAFE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _IMAGE = re.compile(r"^[A-Za-z0-9_-]+(\.heat)?\.jpg$")
 COOKIE = "qx_session"
+MAX_REQUEST_BYTES = 40 * 1024 * 1024     # image uploads are base64: 25 MB of pictures
 
 
 class Sessions:
@@ -97,6 +98,13 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
+        try:
+            size = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            size = MAX_REQUEST_BYTES + 1
+        if size > MAX_REQUEST_BYTES or (request.method == "POST" and "content-length" not in request.headers
+                                        and request.headers.get("transfer-encoding")):
+            return JSONResponse({"detail": "Too large: send fewer images at a time"}, status_code=413)
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; "
                                                        "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
@@ -240,6 +248,41 @@ def create_app(cfg: dict[str, Any], data: ConsoleData | None = None, *, secure_c
     def review(camera: str, item: str, body: dict = Body(default={}), person=may(Permission.REVIEW_PARTS)):
         return done(actions.review, person, camera, item, str(body.get("verdict", "")),
                     str(body.get("defect_type", "")) or None)
+
+    @app.get("/api/products", dependencies=api)
+    def products():
+        return actions.products()
+
+    @app.post("/api/products/{name}/run")
+    def run_product(name: str, body: dict = Body(default={}), person=may(Permission.CHANGE_PRODUCT)):
+        return done(actions.run_product, person, name, str(body.get("reason", "")))
+
+    @app.post("/api/products/{name}/teach")
+    def teach(name: str, body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+        try:
+            target = int(body.get("target", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Say how many good parts to collect") from None
+        return done(actions.teach, person, name, target, str(body.get("reason", "")))
+
+    @app.post("/api/teaching/stop")
+    def stop_teaching(body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+        return done(actions.stop_teaching, person, str(body.get("reason", "")))
+
+    @app.post("/api/products/{name}/images")
+    def add_images(name: str, body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+        images = body.get("images")
+        if not isinstance(images, list) or not images or not all(isinstance(i, str) for i in images):
+            raise HTTPException(status_code=400, detail="Choose image files of good parts")
+        return done(actions.add_images, person, name, body.get("view") or None, images, str(body.get("reason", "")))
+
+    @app.post("/api/products/{name}/train")
+    def train(name: str, body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+        return done(actions.train, person, name, str(body.get("reason", "")))
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str, body: dict = Body(default={}), person=may(Permission.MANAGE_MODELS)):
+        return done(actions.cancel_job, person, job_id, str(body.get("reason", "")))
 
     @app.post("/api/baseline/{machine}")
     def baseline(machine: str, body: dict = Body(default={}), person=may(Permission.CLOSE_ACTIONS)):

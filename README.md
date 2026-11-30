@@ -167,7 +167,14 @@ python scripts/benchmark_suite.py --visa <visa_root> --dev-only --shots 10,25,50
 python -m src.inference.anomaly.benchmark --visa <visa_root> --categories pcb1,capsules --validation --select
 ```
 
-Train the anomaly model on images of **good** parts only:
+**Setting up a product in the console** (Products tab): run the new product (its parts are
+"not inspected" until it has a model), collect its good parts as they pass, each camera view
+separately, or add images from files; train on the station (one job at a time, low priority,
+capped GPU memory, beside the live inspection); check the shadow model and promote it, and
+inspection starts with the next part. Every step is in the audit trail. Approved retraining
+requests run by themselves.
+
+Or from the command line, train the anomaly model on images of **good** parts only:
 
 ```bash
 python -m src.inference.anomaly.benchmark --good-dir data/raw/<recipe>/images --select --save-best models/anomaly/<recipe>.pt

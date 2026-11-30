@@ -53,7 +53,7 @@ def evaluate_candidate(name: str, dataset: AnomalyDataset, *, train_kwargs: dict
     kwargs = dict(train_kwargs or {})
     if spec["method"] not in ("dinomaly", "ensemble"):
         kwargs = {k: v for k, v in kwargs.items() if k in ("batch_size", "seed", "calibrate_on")}
-    elif kwargs.get("calibrate_on", "holdout") != "holdout":
+    elif kwargs.get("calibrate_on") == "leave_one_out":
         raise ValueError(f"{name} cannot calibrate leave-one-out")
     t0 = time.time()
     calibration = detector.fit(dataset.train_good, **kwargs)
@@ -177,8 +177,9 @@ def main(argv=None) -> dict[str, Any]:
                         help="Hold out 20%% of the good training images with pseudo-defects, and choose on those "
                              "alone (the test set is then only measured)")
     parser.add_argument("--name", type=str, default=None, help="Dataset name in the report (--folder)")
-    parser.add_argument("--calibrate-on", choices=["holdout", "leave_one_out"], default="holdout",
-                        help="Set the threshold on held-out goods, or on all of them left out one at a time")
+    parser.add_argument("--calibrate-on", choices=["holdout", "leave_one_out", "auto"], default="holdout",
+                        help="Set the threshold on held-out goods, on all of them left out one at a time, "
+                             "or (auto) each model's own way: leave-one-out where it can")
     parser.add_argument("--memory-fraction", type=float, default=None, help="Cap this process's share of GPU memory")
     parser.add_argument("--out", type=str, default="reports/anomaly_benchmark.json")
     args = parser.parse_args(argv)

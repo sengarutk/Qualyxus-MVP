@@ -260,6 +260,9 @@ class InspectionMixin:
             self._update_model_health(state.camera_id, recipe, stack, judged.normalized_score, failed)
             self._in_background(lambda: self._keep_images(
                 state, part, frame, recipe, stack, judged, verdict, not_inspected, cycle_id, event_id, image_sha))
+            follower = getattr(self, "line_follower", None)
+            if follower is not None and fault is None and not failed:   # teach from cleanly seen parts only
+                self._in_background(lambda: follower.offer(recipe, frame, state.camera_id))
             self._audit_view(state, part, stack, judged, verdict, fault, recipe, cycle_id, event_id, image_sha,
                              shadow_record)
             self._record_view(state, part, service, alignment, judged, verdict, event_id)

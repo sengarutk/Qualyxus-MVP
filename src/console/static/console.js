@@ -8,7 +8,7 @@ const clock = (ts) => new Date(ts * 1000).toLocaleTimeString("en-GB");
 const api = async (path) => { const r = await fetch("/api/" + path); if (r.status === 401) S.signIn = true; if (!r.ok) throw new Error(r.status); return r.json(); };
 const post = async (path, body) => { const r = await fetch("/api/" + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Qualyxus": "1" }, body: JSON.stringify(body || {}) }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || "Failed (" + r.status + ")"); return d; };
 const LABEL = { pass: "PASS", fail: "REJECT", not_inspected: "NOT INSPECTED", incomplete: "INCOMPLETE", missing: "NO IMAGE" };
-const TABS = [["live", "Live"], ["trace", "Trace a part"], ["process", "Process control"], ["quality", "Quality"], ["work", "To do"], ["audit", "Audit trail"]];
+const TABS = [["live", "Live"], ["trace", "Trace a part"], ["process", "Process control"], ["quality", "Quality"], ["products", "Products"], ["work", "To do"], ["audit", "Audit trail"]];
 
 const S = { tab: "live", state: null, parts: [], part: null, key: null, heat: true, signal: "hold_pressure.active_median", failedOnly: true, busy: false, me: null, signIn: false, note: "", reasons: {} };
 
@@ -165,6 +165,41 @@ async function workView() {
    <datalist id="types">${(w.defect_types || []).map((t) => `<option value="${esc(t)}">`).join("")}</datalist><section class="card c12"><h2>Parts to judge <span class="end">${num(w.review_waiting, 0)} waiting, most uncertain first</span></h2>${w.review.length ? `<div class="views rv">${w.review.map((r) => `<div><div class="view"><img loading="lazy" alt="Part seen by ${esc(words(r.camera))}" src="/review/${encodeURIComponent(r.camera)}/${encodeURIComponent(r.id)}"><div class="cap"><b>${esc(words(r.camera))}</b><span>${num(r.score, 2)}</span></div></div><div class="seg"><button data-do="review/${esc(r.camera)}/${esc(r.id)}" data-verdict="pass" ${gate("review_parts")}>Good</button><input class="in" list="types" data-reason="t${esc(r.id)}" placeholder="${esc(r.suggested || "Defect, if bad")}" value="${esc(S.reasons["t" + r.id] || "")}" maxlength="60"><button data-do="review/${esc(r.camera)}/${esc(r.id)}" data-key="t${esc(r.id)}" data-verdict="fail" ${gate("review_parts")}>Bad</button></div></div>`).join("")}</div>` : '<div class="empty">No parts waiting.</div>'}</section></div>`;
 }
 
+const JOB = { queued: "waiting", running: "training", done: "finished", failed: "failed", cancelled: "cancelled" };
+const ago = (ts) => { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "just now" : m < 60 ? m + " min ago" : Math.round(m / 60) + " h ago"; };
+function jobLine(j) {
+  if (!j) return "";
+  const res = j.result || {}, chip = j.status === "done" ? "good" : j.status === "failed" ? "crit" : j.status === "cancelled" ? "" : "warn";
+  return `<div class="job"><span class="chip ${chip}">${JOB[j.status] || esc(j.status)}</span> ${j.kind === "retrain" ? "Retraining" : "Training"} ${esc(j.what || "")}, asked by ${esc(j.by)} ${ago(j.created)}${
+    j.status === "done" && res.candidate ? `<p>${esc(res.candidate)}: caught ${pct(res.calibrated_recall, 0)} of artificial defects, rejected ${pct(res.calibrated_frr, 1)} of held-back good parts. Registered as shadow ${esc(res.version || "")}.</p>` : ""}${
+    j.status === "failed" ? `<p class="bad">${esc(j.error || "")}</p>` : ""}${j.status === "running" && j.log?.length ? `<p class="mono muted">${esc(j.log[j.log.length - 1])}</p>` : ""}${
+    j.status === "queued" || j.status === "running" ? `<div class="seg">${why("j" + j.id, "Reason")}<button data-do="jobs/${esc(j.id)}/cancel" data-key="j${esc(j.id)}" ${gate("manage_models")}>Cancel</button></div>` : ""}</div>`;
+}
+async function productsView() {
+  const P = await api("products"), many = P.views.length > 1;
+  const view = (pr, v) => { const target = pr.teaching?.target || P.guaranteed_images, m = v.shadow_metrics;
+    return `<div class="pv"><div class="row"><span><b>${esc(v.view ? words(v.view) : "Model")}</b></span><span>${num(v.images, 0)} good images${pr.teaching ? ` of ${num(target, 0)}` : ""}</span></div>
+      <div class="prog" aria-label="good images collected"><i style="width:${Math.min(100, v.images / Math.max(1, target) * 100)}%;${v.images < P.min_images ? "background:var(--warn)" : ""}"></i></div>
+      <div class="row"><span>Model</span><span>${v.active ? `active ${esc(v.active)}` : "none active"}${v.shadow ? `, shadow ${esc(v.shadow)}` : ""}</span></div>
+      ${m ? `<p class="muted">Shadow ${esc(m.candidate || "")} on ${num(m.images, 0)} images: caught ${pct(m.calibrated_recall, 0)} of artificial defects, rejected ${pct(m.calibrated_frr, 1)} of held-back good parts${m.images < P.guaranteed_images ? ". Fewer than " + P.guaranteed_images + " images: the false-reject limit is not guaranteed" : ""}.</p>
+        <div class="seg">${why("m" + v.recipe + "anomaly", "Reason, e.g. checked on known bad parts")}<button data-do="models/${esc(v.recipe)}/promote?role=anomaly" data-key="m${esc(v.recipe)}anomaly" ${gate("manage_models")}>Promote shadow</button></div>` : ""}
+      ${jobLine(v.job)}
+      ${can("manage_models") ? `<label class="file">Add images of good parts<input type="file" accept="image/*" multiple data-upload="${esc(pr.name)}" data-view="${esc(v.view || "")}"></label>` : ""}</div>`; };
+  const card = (pr) => `<section class="card c6"><h2>${esc(pr.name)} ${pr.running ? '<span class="chip good">running now</span>' : ""} ${pr.ready ? "" : '<span class="chip warn">no active model: parts not inspected</span>'}${pr.teaching ? (pr.teaching.collecting ? ' <span class="chip warn">collecting good parts</span>' : ' <span class="chip crit">collecting only while the line runs it</span>') : ""}</h2>
+    ${pr.views.map((v) => view(pr, v)).join("")}
+    <div class="seg" style="margin-top:10px">${why("p" + pr.name, "Reason")}
+      ${pr.running || P.machine_names_product ? "" : `<button data-do="products/${esc(pr.name)}/run" data-key="p${esc(pr.name)}" ${gate("change_product")}>Run this product</button>`}
+      ${pr.teaching ? `<button data-do="teaching/stop" data-key="p${esc(pr.name)}" ${gate("manage_models")}>Stop collecting</button>` : `<input class="in num" data-reason="n${esc(pr.name)}" value="${esc(S.reasons["n" + pr.name] || P.guaranteed_images * 2)}" inputmode="numeric" aria-label="good parts to collect per view"><button data-do="products/${esc(pr.name)}/teach" data-key="p${esc(pr.name)}" data-target="n${esc(pr.name)}" ${gate("manage_models")}>Collect good parts</button>`}
+      <button data-do="products/${esc(pr.name)}/train" data-key="p${esc(pr.name)}" ${pr.views.every((v) => v.images >= P.min_images) ? "" : `disabled title="Needs ${P.min_images} good images per view"`} ${gate("manage_models")}>Train</button></div></section>`;
+  return `<div class="grid">
+   <section class="card c12"><h2>Running now: ${esc(P.running)} <span class="end">${P.changed ? `changed by ${esc(P.changed.by)} ${ago(P.changed.ts)}: ${esc(P.changed.reason)}` : ""}</span></h2>
+    <p class="muted">${P.machine_names_product ? "The machine names the product on this line, so it changes with the machine." : "A changeover takes effect from the next part. A product without an active model gives \"not inspected\", never a pass."}
+    To set up a product: run it (its parts are not inspected until it has a model) and collect its good parts as they pass, or add images of them: at least ${P.min_images} per view, ${P.guaranteed_images} or more for the false-reject limit to hold, several hundred for the best catch rate. Then train, check the shadow model and promote it: inspection starts with the next part.${many ? ` Each camera view (${P.views.map(words).map(esc).join(", ")}) has its own model.` : ""}</p>
+    <div class="seg">${why("newp", "Name of a new product")}${why("pnew", "Reason")}<input class="in num" data-reason="nnew" value="${esc(S.reasons.nnew || P.guaranteed_images * 2)}" inputmode="numeric" aria-label="good parts to collect"><button data-new="1" ${gate("manage_models")}>Start collecting its good parts</button></div></section>
+   ${P.products.map(card).join("")}
+   <section class="card c12"><h2>Training on this station <span class="end">one at a time, at low priority beside the live inspection</span></h2>${P.jobs.length ? P.jobs.map(jobLine).join("") : '<div class="empty">Nothing has been trained here yet.</div>'}</section></div>`;
+}
+
 async function auditView() {
   const a = await api("audit"), ok = a.chain.ok;
   return `<div class="grid"><section class="card c12"><h2>Tamper-evident record of every verdict <span class="end"><button class="btn" id="csv">Export these records</button></span></h2><div class="verdict"><span class="big ${ok ? "pass" : ok === false ? "fail" : "other"}">${ok ? "INTACT" : ok === false ? "BROKEN" : a.chain.checking ? "CHECKING" : "NO RECORDS"}</span><span>${ok ? `${num(a.chain.records, 0)} records checked, every link and signature valid` : esc(a.chain.error || "")}</span><span class="muted">${a.chain.checked ? "checked " + clock(a.chain.checked) : ""}</span></div>
@@ -188,7 +223,7 @@ async function draw() {
   if (S.signIn) { if (!$("#login")) $("#view").innerHTML = lastHtml = loginView(); return; }
   if (!S.state) return; const token = ++drawing; let html;
   registry.clear(); chartId = 0;
-  try { html = S.tab === "live" ? liveView() : S.tab === "trace" ? traceView() : S.tab === "process" ? await processView() : S.tab === "quality" ? await qualityView() : S.tab === "work" ? await workView() : await auditView(); }
+  try { html = S.tab === "live" ? liveView() : S.tab === "trace" ? traceView() : S.tab === "process" ? await processView() : S.tab === "quality" ? await qualityView() : S.tab === "work" ? await workView() : S.tab === "products" ? await productsView() : await auditView(); }
   catch (err) { html = '<div class="card"><div class="empty">This view could not load. Retrying.</div></div>'; }
   if (token !== drawing || html === lastHtml) return;
   if (document.activeElement?.matches?.(".in") && document.activeElement.value && !S.force) return;   // someone is typing
@@ -211,8 +246,9 @@ async function tick() {
   S.busy = false; chrome(); draw();
 }
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-tab],[data-part],[data-heat],[data-only],[data-signal],[data-machine],[data-do],#theme,#csv,#who"); if (!t) return;
+  const t = e.target.closest("[data-tab],[data-part],[data-heat],[data-only],[data-signal],[data-machine],[data-do],[data-new],#theme,#csv,#who"); if (!t) return;
   if (t.dataset.do) return change(t);
+  if (t.dataset.new) { const name = (S.reasons.newp || "").trim(); if (!name) return; t.dataset.do = `products/${encodeURIComponent(name)}/teach`; t.dataset.key = "pnew"; t.dataset.target = "nnew"; return change(t).finally(() => { delete t.dataset.do; delete S.reasons.newp; }); }
   if (t.id === "who") { post("logout").finally(() => { S.me = null; S.signIn = true; S.state = null; tick(); }); return; }
   if (t.dataset.tab) { S.tab = t.dataset.tab; history.replaceState(null, "", "#" + S.tab); lastHtml = ""; if (S.tab === "trace") { const f = S.parts.filter((p) => p.verdict === "fail" && p.key).pop(); if (f) return select(f.key); } chrome(); draw(); }
   else if (t.dataset.part !== undefined) { if (t.dataset.part) select(t.dataset.part, "trace"); }
@@ -225,10 +261,19 @@ document.addEventListener("click", (e) => {
 });
 async function change(t) {
   const id = t.dataset.key || t.dataset.do.split("/")[1]; t.disabled = true;
-  try { await post(t.dataset.do, { reason: S.reasons[id] || "", verdict: t.dataset.verdict, defect_type: t.dataset.verdict === "fail" ? (S.reasons[id] || "") : undefined, process_change: !!t.dataset.change }); delete S.reasons[id]; S.force = true; lastHtml = ""; await draw(); }
+  try { await post(t.dataset.do, { reason: S.reasons[id] || "", verdict: t.dataset.verdict, defect_type: t.dataset.verdict === "fail" ? (S.reasons[id] || "") : undefined, process_change: !!t.dataset.change, target: t.dataset.target ? Number(S.reasons[t.dataset.target] || 0) : undefined }); delete S.reasons[id]; S.force = true; lastHtml = ""; await draw(); }
   catch (err) { t.disabled = false; tip.textContent = err.message; tip.style.opacity = 1; const b = t.getBoundingClientRect(); tip.style.left = b.left + "px"; tip.style.top = b.bottom + 8 + "px"; setTimeout(hideTip, 4000); }
 }
 document.addEventListener("input", (e) => { if (e.target.dataset?.reason) S.reasons[e.target.dataset.reason] = e.target.value; });
+document.addEventListener("change", async (e) => {
+  const f = e.target; if (!f.dataset?.upload) return;
+  const files = [...f.files].slice(0, 200), key = "p" + f.dataset.upload;
+  const read = (file) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); });
+  try { for (let i = 0; i < files.length; i += 20) { const images = await Promise.all(files.slice(i, i + 20).map(read));
+      await post(`products/${encodeURIComponent(f.dataset.upload)}/images`, { images, view: f.dataset.view || null, reason: S.reasons[key] || "images of good parts" }); }
+    S.force = true; lastHtml = ""; await draw(); }
+  catch (err) { tip.textContent = err.message; tip.style.opacity = 1; const b = f.getBoundingClientRect(); tip.style.left = b.left + "px"; tip.style.top = b.bottom + 8 + "px"; setTimeout(hideTip, 5000); }
+});
 document.addEventListener("submit", async (e) => {
   if (e.target.id !== "login") return; e.preventDefault(); const f = new FormData(e.target);
   try { await post("login", { name: f.get("name"), password: f.get("password") }); S.signIn = false; S.note = ""; lastHtml = ""; $("#view").innerHTML = ""; await tick(); }
