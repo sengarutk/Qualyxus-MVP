@@ -4,6 +4,7 @@ Commit `0d06b82`. Nothing was changed during this audit. Stage 1 (marked fixed) 
 Stage 2 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test_true_numbers.py`.
 Stage 4 (marked fixed or partly) was done on 2026-11-25; its tests are in `tests/test_platform.py`. The audit's probe script was replaced by the four test files and removed.
 Stage 3 (also marked fixed) was done on 2026-11-25; its tests are in `tests/test_real_camera.py`. A11 also needs the plant's PLC program to copy the sequence register to the acknowledge register.
+Stage 6 (C9 to C12, C16, and follow-ups to C3, C8, F1, F2) was done on 2026-11-30 and 2026-12-01: everything that can be done without hardware or a plant. Tests in `tests/test_products.py`, `test_reports.py`, `test_part_code.py`, `test_checks.py`, `test_verification.py` and `test_station.py`.
 Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/benchmark_stage5.md`, tests in `tests/test_learning.py` and `tests/test_vision_and_platform.py`.
 
 **Evidence labels**
@@ -206,6 +207,7 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 3. **Stage 3: ready for a real camera** (A1, A8, B10, B14 to B17, B25, B28 to B30, C1): about two weeks.
 4. **Stage 4: platform** (B26, B27, D, E, F): about two weeks.
 5. **Stage 5: AI strength** (C2 to C4, C8, C14, C15): done 2026-11-30; C3, C4 and C8 improved and measured, not solved.
-6. **With funding or hardware** (C5 to C7, C13, C17, C18).
+6. **Stage 6: what the software can do without hardware** (C9 to C12, C16): done 2026-12-01.
+7. **With funding or hardware** (C5 to C7, C13, C17, C18).
 
 No audit finds everything. These are the faults found with the methods above; real hardware will reveal more.
