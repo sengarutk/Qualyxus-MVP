@@ -134,7 +134,7 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 
 | # | Fault | Evidence | Effort |
 |---|---|---|---|
-| F1 partly | 53% coverage; 32% on `camera_manager`, 17% on `event_logger`, 14% on `disk_monitor` and `mqtt_bridge`, 0% on `healthcheck` and `bundle`. | P | L |
+| F1 partly | 53% coverage (71% after stage 6, with a test that runs the whole station); 32% on `camera_manager`, 17% on `event_logger`, 14% on `disk_monitor` and `mqtt_bridge`, 0% on `healthcheck` and `bundle`. | P | L |
 | F2 partly | `camera_manager.py` is over 1,800 lines; `_inspect_part` has complexity 61, `_render_operations` 82. | P | L |
 | ~~F3~~ fixed | 41 places ignore errors silently. | P | M |
 | ~~F4~~ fixed | Unused code: old YOLO tools, RCA and compliance generators, `infer_live`, `tracker`, `action_verifier`, `outcome_evaluator`, federated learning, Triton kernels. Delete or finish. | P | M |
@@ -189,6 +189,7 @@ Stage 5 (C2 to C4, C8, C14, C15) was done on 2026-11-30; results in `reports/ben
 - **C8, flagging unusual images:** training now lists taught images that look unlike the rest. Taking them out is no cure for too few: on pcb1, 25 images caught 0% with them and 80% without, but then rejected 20% of good parts (50 images: 4% and 0% against 72% and 13%). They are flagged so a person checks each was a good part.
 - **C8:** 10 to 25 good parts is not usable (31% good parts rejected on candle, or nothing caught when one unusual good image sets the threshold). Below 99 images 1% cannot be promised. "20 to 30 parts" must not be claimed. An unusual training image should be flagged for a person to check.
 - **C4:** on the simulator, one cycle ahead: 33 of 125 defect episodes flagged by the product, 53 by a 10-cycle look-ahead model, 68 by the simulator's own defect probability (the ceiling), at 5% of quiet cycles flagged. The look-ahead model gave no gain in the closed loop and broke its alarm budget, so it is not used. Simulation only.
+- **F1, F2 (stage 6):** a station test runs capture threads, the simulated machine, part detection, real models, PLC heartbeat, audit chain, teaching and a clean stop together. The console's routes are split by area (create_app complexity 80 to 26). Still over 20: the capture loop (24), the event logger's transaction (34), the dataset tool and the resource monitor's policy.
 - **C14, C15:** reviews are taken up every 10 minutes: each becomes an audit for the process model, a named defect becomes an example for its product, and with 5 examples each of two types a naming model is trained and offered as a shadow for a person to promote. Escapes raise a critical alarm. Retraining the pass/fail model still needs a person's approval. Not yet used by a real operator.
 
 ## What held up

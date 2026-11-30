@@ -129,3 +129,16 @@ def test_a_gauge_study_is_for_quality_and_needs_enough_parts(station):
     assert run["stats"]["effectiveness"] == 1.0 and run["stats"]["kappa"] == 1.0
     page = qa.get(f"/report/study/{r.json()['id']}.html")
     assert page.status_code == 200 and "Attribute gauge study" in page.text and "100.0%" in page.text
+
+
+def test_runs_are_listed_newest_first_even_within_one_second(tmp_path):
+    from src.operations.verification import Runs
+
+    runs = Runs(tmp_path)
+    ids = []
+    for _ in range(6):
+        run = runs.start("check", [{"name": "a", "expect": "pass"}], by="om")
+        run["status"] = "done"
+        runs.save(run)
+        ids.append(run["id"])
+    assert [r["id"] for r in runs.all()] == ids[::-1]

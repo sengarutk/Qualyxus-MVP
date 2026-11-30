@@ -83,7 +83,7 @@ class Runs:
                 out.append(json.loads(p.read_text(encoding="utf-8")))
             except (OSError, ValueError):
                 continue
-        return out
+        return sorted(out, key=lambda r: r.get("started", 0), reverse=True)   # names share a second
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         return next((r for r in self.all() if r["id"] == run_id), None)
