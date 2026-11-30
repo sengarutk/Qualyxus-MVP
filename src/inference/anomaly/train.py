@@ -28,7 +28,6 @@ import cv2
 from src.inference.anomaly.backbones import CNN_BACKBONES, VIT_CHECKPOINTS
 from src.inference.anomaly.registry import CANDIDATES, create_candidate, create_detector
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("AnomalyTrainer")
 
 _EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp"}
@@ -45,6 +44,9 @@ def load_images(directory: str | Path, limit: int | None = None):
 
 
 def main(argv=None) -> dict:
+    from src.system.logs import configure
+
+    configure()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--images", type=str, help="Directory of good-part images (searched recursively)")
@@ -62,7 +64,11 @@ def main(argv=None) -> dict:
     parser.add_argument("--target-frr", type=float, default=0.01, help="Target false-reject rate on good parts")
     parser.add_argument("--confidence", type=float, default=None,
                         help="Guarantee this deployment's FRR <= target with this probability (e.g. 0.9; needs more holdout)")
-    parser.add_argument("--holdout", type=float, default=0.2, help="Fraction of good images held out for calibration")
+    parser.add_argument("--holdout", type=float, default=0.2,
+                        help="Fraction of good images held out for calibration (with --calibrate-on holdout)")
+    parser.add_argument("--calibrate-on", choices=["auto", "holdout", "leave_one_out"], default="auto",
+                        help="auto: leave-one-out for PatchCore (all good images train and calibrate), else holdout")
+    parser.add_argument("--face", type=int, default=0, choices=range(6), help="Synthetic: which face of the part")
     parser.add_argument("--width", type=int, default=640, help="Synthetic render width")
     parser.add_argument("--height", type=int, default=480, help="Synthetic render height")
     parser.add_argument("--limit", type=int, default=None)
@@ -74,7 +80,7 @@ def main(argv=None) -> dict:
     if args.synthetic:
         from src.process.synthetic_parts import render_part
 
-        images = [render_part(args.width, args.height, None, seed=10_000 + i) for i in range(args.synthetic)]
+        images = [render_part(args.width, args.height, None, seed=10_000 + i, face=args.face) for i in range(args.synthetic)]
     else:
         images = load_images(args.images, args.limit)
     logger.info("Training %s/%s on %d good images", args.method, args.backbone, len(images))
@@ -95,7 +101,7 @@ def main(argv=None) -> dict:
         detector = create_detector(args.method, **kwargs)
         detector.configure_preprocessing(register=args.register, tiles=tiles)
     calibration = detector.fit(images, holdout_fraction=args.holdout, target_frr=args.target_frr,
-                               confidence=args.confidence, **train_kwargs)
+                               confidence=args.confidence, calibrate_on=args.calibrate_on, **train_kwargs)
     detector.save(args.out)
     logger.info("Saved %s | calibration %s", args.out, json.dumps(calibration, default=str))
     return calibration

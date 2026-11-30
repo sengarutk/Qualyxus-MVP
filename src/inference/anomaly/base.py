@@ -71,26 +71,59 @@ class AnomalyDetector(ABC):
             return self.score_batch(images)
         return [self.infer(img) for img in images]
 
+    def _leave_one_out_scores(self, images: Sequence[np.ndarray]) -> list[float]:
+        raise NotImplementedError
+
     def _holdout_scores(self, holdout: Sequence[np.ndarray]) -> list[float]:
         """Image scores of held-out good images used for threshold calibration."""
-        return [s for s, _ in self.infer_batch(holdout)]
+        # In chunks: a map is as big as its image, and only the score is wanted.
+        return [s for i in range(0, len(holdout), 12) for s, _ in self.infer_batch(holdout[i:i + 12])]
+
+    leave_one_out_capable = False
 
     def fit(self, good_images: Sequence[np.ndarray], *, holdout_fraction: float = 0.2,
             target_frr: float = 0.01, confidence: float | None = None, seed: int = 0,
-            **train_kwargs) -> dict[str, Any]:
-        """Train on good images, then calibrate the threshold on held-out good images."""
+            calibrate_on: str = "auto", **train_kwargs) -> dict[str, Any]:
+        """Train on good images, then set the threshold from good images the model has not seen.
+
+        ``calibrate_on="holdout"`` keeps ``holdout_fraction`` of the images out of training for
+        that. ``"leave_one_out"`` (models that can, such as PatchCore) trains on every image and
+        scores each one against a model without that image's own contribution, so the threshold
+        comes from all of them: with a guaranteed 1%, a few hundred images instead of a fifth of
+        them, and one odd good image no longer decides it. ``"auto"`` (the default) uses
+        leave-one-out where the model can: on the VisA development categories it caught more
+        defects with PatchCore-DINOv2 (mean 0.45 against 0.39) at fewer false rejects.
+        """
         images = list(good_images)
         if len(images) < 10:
             raise ValueError(f"Need at least 10 good images (got {len(images)})")
+        if calibrate_on == "auto":
+            calibrate_on = "leave_one_out" if self.leave_one_out_capable else "holdout"
+        if calibrate_on not in ("holdout", "leave_one_out"):
+            raise ValueError(f"calibrate_on must be 'auto', 'holdout' or 'leave_one_out', got {calibrate_on!r}")
+        loo = calibrate_on == "leave_one_out"
+        if loo and not self.leave_one_out_capable:
+            raise ValueError(f"{self.kind} cannot calibrate leave-one-out")
         order = np.random.default_rng(seed).permutation(len(images))
-        n_hold = max(3, int(round(len(images) * holdout_fraction)))
+        n_hold = 0 if loo else max(3, int(round(len(images) * holdout_fraction)))
         holdout = [images[i] for i in order[:n_hold]]
         train = [images[i] for i in order[n_hold:]]
         prep_info = self.preprocessor.fit(train)
-        views = [v for img in train for v in self.preprocessor.views(img)] if self.preprocessor.active else train
+        if self.preprocessor.active:
+            split = [self.preprocessor.views(img) for img in train]
+            views = [v for group in split for v in group]
+            owners = [i for i, group in enumerate(split) for _ in group]
+        else:
+            views, owners = train, list(range(len(train)))
+        if loo:
+            train_kwargs["owners"] = owners
         info = self._train(views, **train_kwargs)
-        self.calibrate(self._holdout_scores(holdout), target_frr=target_frr, confidence=confidence)
-        self.calibration.update({"n_train": len(train), "image_quality": image_quality_baseline(holdout), **(info or {})})
+        # Kept for studies; not saved with the model.
+        self.last_holdout_scores = self._leave_one_out_scores(train) if loo else self._holdout_scores(holdout)
+        holdout = train if loo else holdout
+        self.calibrate(self.last_holdout_scores, target_frr=target_frr, confidence=confidence)
+        self.calibration.update({"n_train": len(train), "calibrated_on": calibrate_on,
+                                 "image_quality": image_quality_baseline(holdout), **(info or {})})
         if self.preprocessor.active:
             self.calibration["preprocess"] = {"register": self.preprocessor.register,
                                               "tiles": self.preprocessor.tiles, **prep_info}
@@ -115,6 +148,9 @@ class AnomalyDetector(ABC):
             raise RuntimeError(f"{self.kind} detector has no calibrated threshold")
         with self._lock:
             score, amap = self.infer(image)
+        return self._result(score, amap)
+
+    def _result(self, score: float, amap: np.ndarray) -> AnomalyResult:
         normalized = score / self.threshold if self.threshold > 0 else float("inf")
         bbox = None
         if normalized > 1.0:
@@ -191,3 +227,33 @@ class AnomalyDetector(ABC):
         self.threshold = float(payload["threshold"])
         self.calibration = dict(payload.get("calibration") or {})
         self.preprocessor = Preprocessor.from_state(payload.get("preprocess"))
+
+
+def predict_many(jobs: Sequence[tuple[AnomalyDetector, np.ndarray]]) -> list[AnomalyResult]:
+    """Judge several views in one pass where their models share a backbone; the rest one by one."""
+    results: list[AnomalyResult | None] = [None] * len(jobs)
+    groups: dict[Any, list[int]] = {}
+    for i, (detector, _) in enumerate(jobs):
+        key = detector.feature_key() if hasattr(detector, "feature_key") else ("own", i)
+        groups.setdefault(key, []).append(i)
+    for members in groups.values():
+        first = jobs[members[0]][0]
+        if len(members) == 1 or not hasattr(first, "_score_features"):
+            for i in members:
+                results[i] = jobs[i][0].predict(jobs[i][1])
+            continue
+        prepared = [jobs[i][0].preprocessor.prepare(jobs[i][1]) if jobs[i][0].preprocessor.active else None
+                    for i in members]
+        tiles = [[v.image for v in p.views] if p is not None else [jobs[i][1]] for p, i in zip(prepared, members, strict=True)]
+        flat = [tile for group in tiles for tile in group]
+        with first._lock:
+            feats, grid = first._patch_features(flat)
+        chunks = iter(feats.chunk(len(flat)))
+        for p, group, i in zip(prepared, tiles, members, strict=True):
+            detector = jobs[i][0]
+            if detector.threshold is None:
+                raise RuntimeError(f"{detector.kind} detector has no calibrated threshold")
+            scored = [detector._score_features(next(chunks), grid, tile.shape[:2]) for tile in group]
+            score, amap = detector.preprocessor.combine(p, scored) if p is not None else scored[0]
+            results[i] = detector._result(score, amap)
+    return results

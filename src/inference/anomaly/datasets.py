@@ -96,6 +96,31 @@ def load_folder(root: str | Path, *, max_side: int = 512, name: str | None = Non
     return AnomalyDataset(name or root.name, train, test_imgs, labels, masks)
 
 
+def split_validation(dataset: AnomalyDataset, *, fraction: float = 0.2, seed: int = 0,
+                     ) -> tuple[AnomalyDataset, AnomalyDataset]:
+    """(dataset without its validation goods, validation set: those goods plus pseudo-defects).
+
+    Choosing a model on the test set's real defects and then reporting its test score flatters
+    it. Choosing on pseudo-defects made from held-out training goods does not touch the test set.
+    """
+    from src.inference.anomaly.pseudo_defects import make_pseudo_defect
+
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(dataset.train_good))
+    n_val = max(10, int(round(len(order) * fraction)))
+    val = [dataset.train_good[i] for i in order[:n_val]]
+    train = [dataset.train_good[i] for i in order[n_val:]]
+    images, labels, masks = list(val), [0] * len(val), [np.zeros(v.shape[:2], np.uint8) for v in val]
+    for k in range(len(val)):
+        img, mask = make_pseudo_defect(val[k], rng, source_pool=train)
+        images.append(img)
+        labels.append(1)
+        masks.append(mask)
+    trimmed = AnomalyDataset(dataset.name, train, dataset.test_images, dataset.test_labels, dataset.test_masks,
+                             dataset.proxy)
+    return trimmed, AnomalyDataset(dataset.name + ":validation", [], images, labels, masks, proxy=True)
+
+
 def load_good_only(directory: str | Path, *, max_side: int = 512, holdout: float = 0.3, n_pseudo: int | None = None,
                    seed: int = 0, name: str | None = None) -> AnomalyDataset:
     """A recipe with only good images: hold some out and add pseudo-defects (proxy metrics)."""

@@ -44,21 +44,22 @@ training:
 logging:
   sqlite_path: "data/events/events.db"
   csv_path: "data/events/events.csv"
+  retention_days: 730          # defect events
+  tracking_retention_days: 30  # per-frame tracking and geometry rows
 
+# Optional uplink to the plant broker. The password comes from MQTT_PASSWORD, never from here.
 mqtt:
-  agentic_enabled: false
+  uplink_enabled: false
   host: "127.0.0.1"
-  port: 1883
-  keepalive: 60
-  qos: 1
-  retain: false
-  topic_root: "qualyxus/agentic"
-  client_id: "qualyxus-agentic-gateway"
-  reconnect_backoff_seconds: 30
-  evaluation_queue_size: 128
+  port: 8883
+  use_tls: true
+  # ca_certs: "secrets/mqtt_ca.pem"
+  # certfile / keyfile: client certificate, if the broker asks for one
+  # username: "qualyxus"
+  client_id: "qualyxus_edge_01"
 
-# Telemetry API. Bound to this machine only. To open it to the plant network, set host to
-# "0.0.0.0" and set QUALYXUS_API_TOKEN so the streams need a token.
+# Telemetry API. Bound to this machine only. To open it to the plant network it needs a token
+# (QUALYXUS_API_TOKEN) and HTTPS: tls_cert and tls_key, or behind_proxy: true.
 api:
   host: "127.0.0.1"
   port: 8000
@@ -70,47 +71,23 @@ telemetry:
   port: 502
   unit_id: 1
   heartbeat_s: 1.0
+  # A verdict older than this is never written: its part has left. Keep it below the travel
+  # time from the cameras to the rejector.
+  max_verdict_age_s: 3.0
+  # Each verdict stays in the registers at least this long; use two PLC scan times or more.
+  min_verdict_hold_s: 0.1
+  # Set true once the PLC program copies the sequence register to the ack register: then no
+  # verdict is overwritten before the PLC has taken it.
+  require_ack: false
   register_map: null
 
-hardware_acceleration:
-  use_triton: true
-  precision: "fp16"
-
 vlm_reasoning:
-  enabled: true
+  # Needs a local model server. Its text is stored as an unverified suggestion, never a finding.
+  enabled: false
   model: "moondream2"
   local_api: "http://localhost:11434"
   timeout_seconds: 10
   backend: "ollama"
-
-esg_params:
-  # Secondary reporting module; hidden on the dashboard until the core scrap-reduction
-  # loop is proven on a real line.
-  enabled: false
-  material_density_kg_per_unit: 0.5
-  unit_cost_usd: 12.5
-  carbon_coefficient_kg_co2_per_kg: 2.5
-  currency_symbol: "$"
-  line_overrides: {}
-
-synthetic_generation:
-  model_type: "inpainting"
-  device: "cuda"
-  batch_size: 4
-  output_resolution: [640, 640]
-
-federated_learning:
-  # Requires a pre-shared AES-256 key (QUALYXUS_FEDERATED_KEY or key_path); see
-  # src/training/federated_crypto.py. Disabled until a multi-site deployment exists.
-  enabled: false
-  privacy_level: "maximum"
-  sync_interval_hours: 24
-  key_path: "secrets/federated.key"
-
-camera_settings:
-  use_gstreamer: true
-  hardware_platform: "nvidia"
-  buffer_size: 1
 
 resource_management:
   monitoring_interval: 2.0
@@ -120,6 +97,12 @@ resource_management:
   temp_thresholds:
     warning: 78
     critical: 85
+
+# Tell someone when the station stops being healthy (nothing is sent unless one is set).
+# alerts:
+#   webhook: "https://..."           # QUALYXUS_WEBHOOK_TOKEN is sent as a bearer token
+#   email: {host: "smtp.plant.local", from: "qualyxus@plant.local", to: ["line-lead@plant.local"]}
+#   command: ["/usr/local/bin/andon"] # gets PROBLEM or OVER, and the text
 
 camera_manager:
   monitor_interval: 1.0
@@ -138,11 +121,7 @@ disk_monitor:
   interval_seconds: 30.0
   warning_threshold: 15.0
   critical_threshold: 10.0
-
-log_health:
-  retry_attempts: 3
-  retry_delay: 0.2
-  queue_growth_limit: 8
+  max_gb: 20.0             # live/raw and live/defects together; the oldest images go first
 
 runtime_metrics:
   output_path: "data/runtime/runtime_metrics.json"
@@ -163,7 +142,7 @@ camera:
   width: 640
   height: 480
   reconnect_delay: 1.0
-  save_every: 10
+  save_every: 0            # keep every Nth raw frame (for collecting training images); 0 keeps none
   jpeg_quality: 90
   frame_queue_size: 8
   event_queue_size: 64
@@ -174,11 +153,20 @@ camera:
 process:
   # Raw curves are dropped after this many days; per-cycle features are kept. 0 keeps them forever.
   curve_retention_days: 30
+  # Cycles and inspections older than this are deleted (0 keeps them). Baseline cycles always stay.
+  retention_days: 730
   enabled: true
   # simulated (development) | modbus | opcua
   source: "simulated"
   machine_id: "imm_1"
   line_id: "line_A"
+  # Several machines: one entry each; anything not given comes from the settings around it.
+  # machines:
+  #   - {machine_id: "imm_1", source: "modbus", modbus: {host: "10.0.0.50", ...}}
+  #   - {machine_id: "imm_2", source: "opcua", opcua: {endpoint: "opc.tcp://10.0.0.51:4840", ...}}
+  # Machine values (mould id, recipe) whose change starts the baseline and risk model again.
+  # After a repair: python -m src.process.baseline reset --machine imm_1 --by NAME --reason "..."
+  baseline_reset_on: []
   db_path: "data/events/process.db"
   models_dir: "models/process"
   store_curves: true
@@ -191,6 +179,7 @@ process:
     retrain_every_labels: 250
     min_train_samples: 300
     min_train_positives: 20
+    max_train_cycles: 20000  # newest cycles used for retraining, so its cost stays flat
     min_promotion_auc: 0.65
     # Vision labels linked to a cycle less confidently than this do not train the risk model.
     min_label_confidence: 0.5
@@ -218,6 +207,11 @@ process:
   # opcua:
   #   endpoint: "opc.tcp://10.0.0.50:4840"
   #   poll_hz: 20
+  #   security_policy: "Basic256Sha256"     # with certificate and private_key files
+  #   certificate: "secrets/opcua_cert.der"
+  #   private_key: "secrets/opcua_key.pem"
+  #   username: "qualyxus"
+  #   password_env: "QUALYXUS_OPCUA_PASSWORD"
   #   cycle_counter: {node_id: "ns=2;s=Machine.ShotCounter"}
   #   signals:
   #     injection_pressure: {node_id: "ns=2;s=Machine.InjectionPressure"}
@@ -283,6 +277,11 @@ inspection:
     every_n: 5
     max_items: 3000
     max_score: 0.8
+    # Every n-th part, whatever it scored, sets the threshold of a retrained model. Uncertain
+    # ones go to the review queue and must be labelled before retraining.
+    calibration_every_n: 20
+    calibration_max_items: 2000
+    max_gb: 5.0              # per recipe, whatever the image size
   # Borderline parts (normalized score in band) are saved for operator review. Label them in
   # Label Studio / CVAT via src.inference.labeling (export -> import), then ingest the reviewed
   # items with src.inference.anomaly.monitoring.ingest_reviews (audits + typing crops).
@@ -290,9 +289,20 @@ inspection:
     enabled: true
     dir: "data/review"
     band: [0.8, 1.25]
+    max_gb: 5.0              # per camera
   # A part is not_inspected if a required_view has not reported this long after the first one.
   view_timeout_s: 5.0
-  presence_std_threshold: 2.2
+  # A part is whatever stands out from the light on the empty station. Give a camera a reference
+  # (python -m src.camera.presence learn ...) when the background has a pattern or the part
+  # reaches the edge of the frame. Per camera: presence: {reference: data/templates/empty_top.png}
+  presence:
+    min_contrast: 4.0        # grey levels
+    min_area: 0.004          # share of the frame
+  # Let the PLC say when a part is in position (it adds 1 to the trigger register).
+  trigger:
+    enabled: false
+    frames: 3
+    delay_s: 0.05
   on_frames: 2
   off_frames: 2
 
@@ -305,13 +315,15 @@ vibration_analysis:
 
 # ✅ BLENDER RTSP STREAM ROUTING (TOP, BOTTOM, FRONT, BACK)
 # Per camera, optionally: `recipe: <name>` (which recipe's models judge its parts) and
-# `required_view: true` (a part is only fully inspected once this view has seen it; the
+# `required_view: true` (with several cameras and none marked, all are required;
+# `required_view: false` cameras can reject a part but never pass one. A part is only fully inspected once this view has seen it; the
 # dashboard reports parts missing a required view as incomplete). A multi-view verdict
 # also needs a `process_link` on every view, so each one resolves the same physical part.
 # config.360.yaml runs a simulated six-view station.
 cameras:
   - id: "cam_0"
     enabled: true
+    required_view: false
     source: "rtsp://127.0.0.1:8554/cam_0"
     mock_inference: false
     independent_logs: true
@@ -324,6 +336,7 @@ cameras:
 
   - id: "cam_1"
     enabled: true
+    required_view: false
     source: "rtsp://127.0.0.1:8554/cam_1"
     mock_inference: false
     independent_logs: true
@@ -336,6 +349,7 @@ cameras:
 
   - id: "cam_2"
     enabled: true
+    required_view: false
     source: "rtsp://127.0.0.1:8554/cam_2"
     mock_inference: false
     independent_logs: true
@@ -348,6 +362,7 @@ cameras:
 
   - id: "cam_3"
     enabled: true
+    required_view: false
     source: "rtsp://127.0.0.1:8554/cam_3"
     mock_inference: false
     independent_logs: true
@@ -362,6 +377,7 @@ cameras:
   # simulated process actually produced (development scene for the process <-> vision loop).
   - id: "cam_process"
     enabled: true
+    required_view: true
     source: "synthetic://cam_process"
     mock_inference: true
     synthetic_scene: "process"

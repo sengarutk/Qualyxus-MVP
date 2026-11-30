@@ -128,6 +128,8 @@ class VisionModelRegistry:
                 card = json.loads(card_path.read_text(encoding="utf-8"))
             m["versions"][version] = {
                 "entry": entry, "created_ts": time.time(), "digest": file_digest(target / entry),
+                # The whole version folder: a changed sidecar (an ONNX threshold, say) counts too.
+                "sha256": file_digest(target, 64),
                 "metrics": metrics or {}, "notes": notes, "source": source, "registered_by": by,
                 "card": {k: card.get(k) for k in ("kind", "arch", "backbone", "backbone_license", "license",
                                                     "threshold", "validation") if k in card},
@@ -163,13 +165,31 @@ class VisionModelRegistry:
         self.activate(recipe, role, version, by=by, reason=f"promoted from shadow: {reason}")
         return version
 
+    @staticmethod
+    def _before_current(m: dict[str, Any]) -> str | None:
+        """The version this one replaced. A version that was rolled back from is never returned to."""
+        line: list[str] = []
+        for h in m["history"]:
+            version = h["version"]
+            if h["action"] == "activate" and (not line or line[-1] != version):
+                line.append(version)
+            elif h["action"] == "rollback":
+                while line and line[-1] != version:
+                    line.pop()
+                if not line:
+                    line.append(version)
+        while line and line[-1] == m["active"]:
+            line.pop()
+        return line[-1] if line else None
+
+    def earlier_version(self, recipe: str, role: str) -> str | None:
+        return self._before_current(self.manifest(recipe, role))
+
     def rollback(self, recipe: str, role: str, *, by: str, reason: str) -> str:
         """Re-activate the version that was active before the current one."""
         with self._lock:
             m = self.manifest(recipe, role)
-            actives = [h["version"] for h in m["history"] if h["action"] in ("activate", "rollback")]
-            current = m["active"]
-            previous = next((v for v in reversed(actives) if v != current), None)
+            previous = self._before_current(m)
             if previous is None:
                 raise ValueError(f"{recipe}/{role}: no earlier active version to roll back to")
             m["active"] = previous
@@ -192,6 +212,21 @@ class VisionModelRegistry:
         m = self.manifest(recipe, role)
         info = m["versions"].get(version)
         return None if info is None else self._dir(recipe, role) / version / info["entry"]
+
+    def verify(self, recipe: str, role: str, version: str) -> str | None:
+        """Why this version must not be used, or None when its files are the registered ones."""
+        info = self.manifest(recipe, role)["versions"].get(version)
+        if info is None:
+            return f"{recipe}/{role} has no version {version}"
+        folder = self._dir(recipe, role) / version
+        try:
+            if info.get("sha256"):
+                same = file_digest(folder, 64) == info["sha256"]
+            else:       # registered before the whole folder was covered
+                same = file_digest(folder / info["entry"]) == info.get("digest")
+        except OSError as e:
+            return f"{recipe}/{role} {version} cannot be read: {e}"
+        return None if same else f"{recipe}/{role} {version} is not the model that was registered: its files changed"
 
     def resolve(self, recipe: str, role: str) -> dict[str, Any]:
         m = self.manifest(recipe, role)
@@ -319,7 +354,7 @@ class VisionModelRegistry:
 
 def _review_labels(review_dir: str | Path) -> dict[str, str]:
     """image_sha -> human verdict for reviewed queue items."""
-    out = {}
+    out: dict[str, str] = {}
     d = Path(review_dir)
     if not d.exists():
         return out
@@ -336,8 +371,36 @@ def _review_labels(review_dir: str | Path) -> dict[str, str]:
 
 # ----------------------------------------------------------------------- CLI
 
+def _retrain_settings(reg: VisionModelRegistry, recipe: str, args) -> dict[str, Any]:
+    """Views, false-reject target and part alignment: the model being replaced decides.
+
+    Anything given on the command line wins. With neither, refuse: guessing one view brings
+    back six chances to falsely reject every part.
+    """
+    path = Path(args.base_model) if args.base_model else reg.resolve(recipe, "anomaly")["active"]
+    calibration: dict[str, Any] = {}
+    register, tiles = False, None
+    if path is not None:
+        from src.inference.anomaly.registry import load_detector
+
+        base = load_detector(path, device="cpu")
+        calibration = base.calibration or {}
+        register, tiles = bool(base.preprocessor.register), base.preprocessor.tiles
+    views = args.views or calibration.get("n_views")
+    if not views:
+        raise ValueError("how many cameras judge each part? Give --views (the current model does not record it)")
+    if args.tiles:
+        rows, cols = (int(v) for v in args.tiles.lower().split("x"))
+        tiles = (rows, cols)
+    return {"views": int(views), "part_frr": float(args.part_frr or calibration.get("part_frr_target") or 0.01),
+            "register": register if args.register is None else bool(args.register),
+            "tiles": tuple(tiles) if tiles else None}
+
+
 def _retrain(reg: VisionModelRegistry, request_id: str, args) -> dict[str, Any]:
     """Train a candidate on the recipe's good-part pool and register it as the shadow model."""
+    from src.inference.anomaly.calibration import min_holdout
+    from src.inference.anomaly.recalibrate import recalibrate
     from src.inference.anomaly.registry import create_candidate
     from src.inference.good_pool import GoodPartPool
 
@@ -346,23 +409,58 @@ def _retrain(reg: VisionModelRegistry, request_id: str, args) -> dict[str, Any]:
         raise KeyError(request_id)
     if req["status"] != "approved":
         raise ValueError(f"request {request_id} is {req['status']}; it must be approved first")
+    settings = _retrain_settings(reg, req["recipe"], args)
     pool = GoodPartPool(args.pool_dir, req["recipe"])
     images = pool.load(since_ts=req["since_ts"] if args.since_request else None, limit=args.limit)
     if len(images) < args.min_images:
         raise ValueError(f"only {len(images)} pooled good images for {req['recipe']} (need {args.min_images}); "
                          "let the line run longer after the change, or lower --min-images")
-    tiles = tuple(int(v) for v in args.tiles.lower().split("x")) if args.tiles else None
-    detector, spec = create_candidate(args.candidate, register=args.register, tiles=tiles)
+    # The pool holds easy parts only (it is cut at max_score), so a threshold set on it rejects far
+    # more good parts than promised. The threshold comes from the unbiased calibration sample.
+    target = settings["part_frr"] / settings["views"]
+    since = req["since_ts"] if args.since_request else None
+    calibration_images, waiting = pool.calibration_set(_review_labels(args.review_dir), since_ts=since)
+    if waiting:
+        raise ValueError(f"{waiting} sampled {req['recipe']} parts still need a person's pass/fail in the review "
+                         "queue; calibrating without them would leave out the hardest good parts")
+    needed = min_holdout(target, args.confidence)
+    if len(calibration_images) < needed:
+        raise ValueError(f"only {len(calibration_images)} calibration images; {needed} are needed for "
+                         f"{settings['part_frr']:.2%} false rejects per part over {settings['views']} view(s)")
+    detector, spec = create_candidate(args.candidate, register=settings["register"], tiles=settings["tiles"])
     extra = {"iterations": args.iterations} if spec["method"] in ("dinomaly", "ensemble") else {}
-    calibration = detector.fit(images, confidence=args.confidence, **extra)
+    detector.fit(images, **extra)
+    trained = dict(detector.calibration)
+    calibration = recalibrate(detector, calibration_images, part_frr=settings["part_frr"], n_views=settings["views"],
+                              confidence=args.confidence)
+    detector.calibration.update({k: v for k, v in trained.items() if k not in detector.calibration})
     out = Path(args.work_dir) / f"{req['recipe']}_{request_id}.pt"
     detector.save(out)
     version = reg.register(req["recipe"], "anomaly", out, metrics={"calibration": calibration}, shadow=True,
                            by=req["decided_by"] or "system", source=f"retrain:{request_id}",
                            notes=f"retrained on {len(images)} pooled good parts ({args.candidate})")
-    result = {"version": version, "images": len(images), "candidate": args.candidate}
+    result = {"version": version, "images": len(images), "calibration_images": len(calibration_images),
+              "candidate": args.candidate, **settings}
     reg.complete_request(request_id, result)
     return result
+
+
+def _as_person(args) -> None:
+    """Changing what judges parts needs a signed-in person, and goes into the audit trail first."""
+    from src.config.config import Config
+    from src.inference.audit_log import record_person
+    from src.operations.auth import signed_in
+    from src.operations.rbac import Permission
+
+    cfg = Config.load(config_path=args.config).raw if args.config else Config.load().raw
+    users = (cfg.get("console") or {}).get("users_file", "secrets/users.json")
+    signed_in(args.by, Permission.MANAGE_MODELS, users)
+    audit = (cfg.get("inspection") or {}).get("audit") or {}
+    if audit.get("enabled", True):
+        target = getattr(args, "request_id", None) or f"{args.recipe}/{args.role}"
+        record_person(audit.get("dir", "data/audit"), audit.get("key_file"), by=args.by, what=f"model_{args.cmd}",
+                      target=target, reason=getattr(args, "reason", None) or getattr(args, "note", None)
+                      or getattr(args, "notes", "") or "", version=getattr(args, "version", None))
 
 
 def main(argv=None) -> Any:
@@ -413,12 +511,22 @@ def main(argv=None) -> Any:
     p.add_argument("--min-images", type=int, default=150)
     p.add_argument("--confidence", type=float, default=0.9)
     p.add_argument("--iterations", type=int, default=3000)
-    p.add_argument("--register", action="store_true")
+    p.add_argument("--views", type=int, default=None, help="Cameras that judge each part (default: as the current model)")
+    p.add_argument("--part-frr", type=float, default=None, help="False rejects per part (default: as the current model)")
+    p.add_argument("--base-model", default=None, help="Model being replaced, if it is not in the registry")
+    p.add_argument("--review-dir", default="data/review")
+    p.add_argument("--register", action=argparse.BooleanOptionalAction, default=None,
+                   help="Part alignment (default: as the current model)")
     p.add_argument("--tiles", default=None)
     p.add_argument("--work-dir", default="models/anomaly/retrained")
+    parser.add_argument("--config", default=None, help="Where the audit trail and accounts are (default: CONFIG_PATH)")
     args = parser.parse_args(argv)
 
     reg = VisionModelRegistry(args.root)
+    out: Any
+    if args.cmd in ("promote", "rollback", "activate", "approve", "reject") or (
+            args.cmd == "register" and args.activate):
+        _as_person(args)
     if args.cmd == "register":
         out = reg.register(args.recipe, args.role, args.path, notes=args.notes, activate=args.activate,
                            shadow=args.shadow, by=args.by)

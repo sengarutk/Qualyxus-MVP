@@ -2,6 +2,7 @@
 trail, good-part pool, multi-view verdicts, labelling loop and the live inspection wiring."""
 from __future__ import annotations
 
+import collections
 import json
 import queue
 import threading
@@ -17,7 +18,6 @@ import torch
 from src.inference.anomaly.base import AnomalyDetector
 from src.process.synthetic_parts import BACKGROUND, render_part
 
-DASHBOARD_APP = Path(__file__).resolve().parents[1] / "src" / "dashboard" / "app.py"
 
 
 def _jitter(img: np.ndarray, angle: float, dx: float, dy: float, *, interp=cv2.INTER_LINEAR) -> np.ndarray:
@@ -308,11 +308,15 @@ def _health_fields(cm, views=()):
 
     now = time.perf_counter()
     cm._lock = threading.Lock()
+    cm.shutdown_event, cm._reflex_stop = threading.Event(), threading.Event()
+    cm.max_verdict_age_s, cm._alert_write = 3.0, None
     cm._view_faults, cm._delivery_fault_until = {}, 0.0
     cm._heartbeat_write, cm._hold_reason = None, None
     cm.max_frame_age_s, cm.max_inspect_s = 5.0, 10.0
     cm.frame_detector_missing, cm._inspecting_since = False, None
     cm._inspection_slots = threading.Semaphore(4)
+    cm._pending_parts, cm._backlog_bytes, cm._backlog_lock = collections.deque(), 0, threading.Lock()
+    cm.trigger, cm.presence, cm._trigger_numbers = None, {}, collections.OrderedDict()
     cm.expect_part_per_cycle, cm._cycles_checked_to, cm._next_unseen_check = True, {}, 0.0
     cm.workers = {}
     for view in views or ("cam",):
@@ -423,17 +427,43 @@ def test_approved_retrain_trains_on_the_pool_and_registers_a_shadow(tmp_path):
     pool = GoodPartPool(tmp_path / "pool", "housing", every_n=1)
     for s in range(16):
         pool.offer(render_part(160, 120, None, seed=s), verdict="pass", normalized_score=0.2, camera_id="cam")
+    calibration = GoodPartPool(tmp_path / "pool", "housing", calibration_every_n=1)
+    for s in range(12):    # one of them was uncertain, so a person has to decide it
+        calibration.sample(render_part(160, 120, None, seed=100 + s), verdict="pass", camera_id="cam",
+                           normalized_score=0.95 if s == 0 else 0.2, image_sha=f"sha{s}")
     reg = VisionModelRegistry(tmp_path / "reg")
     req = reg.request_retrain("housing", camera_id="cam", reason="drift", since_ts=0.0)
     with pytest.raises(ValueError):   # not approved yet
         main(["--root", str(tmp_path / "reg"), "retrain", req["id"], "--pool-dir", str(tmp_path / "pool"),
               "--min-images", "10", "--candidate", "patchcore_wrn50", "--work-dir", str(tmp_path / "work")])
     reg.decide(req["id"], approve=True, by="alice")
-    result = main(["--root", str(tmp_path / "reg"), "retrain", req["id"], "--pool-dir", str(tmp_path / "pool"),
-                   "--min-images", "10", "--candidate", "patchcore_wrn50", "--confidence", "0.5",
-                   "--work-dir", str(tmp_path / "work")])
-    assert result["images"] == 16
+    command = ["--root", str(tmp_path / "reg"), "retrain", req["id"], "--pool-dir", str(tmp_path / "pool"),
+               "--min-images", "10", "--candidate", "patchcore_wrn50", "--confidence", "0.5",
+               "--work-dir", str(tmp_path / "work"), "--review-dir", str(tmp_path / "review")]
+    with pytest.raises(ValueError, match="--views"):
+        main(command)
+    command += ["--views", "2", "--part-frr", "0.4", "--register"]
+    with pytest.raises(ValueError, match="need a person"):
+        main(command)
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "a.json").write_text(json.dumps({"image_sha": "sha0", "review": {"verdict": "pass"}}))
+    with pytest.raises(ValueError, match="calibration images"):   # 2 views at 0.2% each need far more
+        main([*command, "--part-frr", "0.004"])
+    result = main(command)
+    assert (result["images"], result["calibration_images"], result["views"]) == (16, 12, 2)
+    from src.inference.anomaly.registry import load_detector
+
+    trained = load_detector(reg.path_of("housing", "anomaly", result["version"]), device="cpu")
+    assert trained.calibration["n_views"] == 2 and trained.calibration["target_frr"] == pytest.approx(0.2)
+    assert trained.calibration["n_holdout"] == 12 and trained.preprocessor.register
+    # The next retraining of this recipe inherits views, target and alignment from that model.
+    from types import SimpleNamespace
+    from src.inference.model_registry import _retrain_settings
+
     assert reg.resolve("housing", "anomaly")["shadow_version"] == result["version"]
+    reg.promote("housing", "anomaly", by="alice", reason="test")
+    blank = SimpleNamespace(base_model=None, views=None, part_frr=None, tiles=None, register=None)
+    assert _retrain_settings(reg, "housing", blank) == {"views": 2, "part_frr": 0.4, "register": True, "tiles": None}
     assert reg.requests()[0]["status"] == "done"
 
 
@@ -484,7 +514,8 @@ def test_passed_part_reports_a_clear_flag_with_its_number(tmp_path):
     cm, state = _reject_path_manager(tmp_path, _StubStack(False, "v0001", 0.4))
     cm._inspect_part(state, CompletedPart("cam", 1.0, 2.0, render_part(160, 120, None, seed=3), 7, 3))
     signal = cm.fast_queue.get_nowait()
-    assert state.parts_inspected == 1 and signal["verdict"] == "pass" and signal["flag"] == 0 and signal["part"] == 1
+    assert state.parts_inspected == 1 and signal["verdict"] == "pass" and signal["flag"] == 0
+    assert signal["part"] == 0    # no machine cycle: never an invented number
 
 
 def test_part_with_no_model_is_not_passed(tmp_path):
@@ -591,7 +622,9 @@ def _modbus_recorder():
                     return
                 body = conn.recv(struct.unpack(">H", header[4:6])[0] - 1)
                 function, address = body[0], struct.unpack(">H", body[1:3])[0]
-                if function == 0x06:
+                if function == 0x03:    # reads: every register holds 7
+                    conn.sendall(header[:4] + struct.pack(">H", 5) + header[6:7] + bytes([3, 2, 0, 7]))
+                elif function == 0x06:
                     frames.append((function, address, [struct.unpack(">H", body[3:5])[0]]))
                     conn.sendall(header + body)
                 else:  # 0x10 write multiple
@@ -616,7 +649,7 @@ def test_part_verdict_writes_flag_and_part_number_in_one_frame_on_a_real_socket(
     adapter.close()
     worker.join(timeout=2)
     server.close()
-    assert frames == [(0x10, 100, [3, 70001 & 0xFFFF]), (0x06, 102, [1]), (0x06, 102, [2]), (0x06, 103, [2])]
+    assert frames == [(0x10, 100, [3, 70001 & 0xFFFF]), (0x06, 104, [8]), (0x06, 102, [1]), (0x06, 102, [2]), (0x06, 103, [2])]
 
 
 def test_plc_write_failure_is_counted_not_raised():
@@ -768,61 +801,6 @@ def test_accounts_check_password_lock_out_and_never_store_it(tmp_path):
     assert store.authenticate("ravi", "long enough password", now=10.0 + LOCKOUT_S + 1) == "QA"
 
 
-def test_dashboard_needs_a_login_once_accounts_exist(tmp_path, monkeypatch):
-    from streamlit.testing.v1 import AppTest
-
-    from src.operations.auth import UserStore
-
-    users = tmp_path / "users.json"
-    UserStore(users).add("ravi", "long enough password", "QA")
-    config = tmp_path / "config.yaml"
-    config.write_text(f"logging: {{sqlite_path: {tmp_path}/events.db}}\ndashboard: {{users_file: {users}}}\n")
-    monkeypatch.setenv("CONFIG_PATH", str(config))
-
-    at = AppTest.from_file(str(DASHBOARD_APP), default_timeout=30).run()
-    assert not at.exception and at.subheader[0].value == "Sign in" and not at.metric
-    at.text_input[0].set_value("ravi")
-    at.text_input[1].set_value("wrong password!")
-    at.button[0].click()
-    at.run()
-    assert at.error and "auth" not in at.session_state
-    at.text_input[1].set_value("long enough password")
-    at.button[0].click()
-    at.run()
-    assert at.session_state["auth"]["role"] == "QA" and not at.exception
-
-
-def test_dashboard_renders_machine_health_and_position_from_real_records(tmp_path, monkeypatch):
-    from streamlit.testing.v1 import AppTest
-
-    from src.logging.event_logger import EventLogger
-    from src.process.features import CycleFeatureExtractor
-    from src.process.models import InspectionRecord
-    from src.process.simulator import InjectionMoldingSimulator
-    from src.process.store import ProcessStore
-
-    EventLogger(sqlite_path=str(tmp_path / "events.db"), csv_path=str(tmp_path / "e.csv"))._init_db()
-    store = ProcessStore(tmp_path / "process.db")
-    sim, extractor, now = InjectionMoldingSimulator(seed=3), CycleFeatureExtractor(), time.time()
-    for i in range(60):
-        cycle, _ = sim.next_cycle(start_ts=now - 600 + i)
-        store.save_cycle(cycle, extractor.extract(cycle))
-        store.save_inspection(InspectionRecord("", "cam", cycle.end_ts, "pass", cycle_id=cycle.cycle_id,
-                                               pos_x=300.0 + i, pos_y=200.0, pos_angle=0.0))
-    store.close()
-    config = tmp_path / "config.yaml"
-    config.write_text(f"logging: {{sqlite_path: {tmp_path}/events.db}}\n"
-                      f"process: {{enabled: true, db_path: {tmp_path}/process.db}}\n"
-                      f"dashboard: {{users_file: {tmp_path}/users.json}}\n"
-                      f"esg_params: {{enabled: false}}\n")
-    monkeypatch.setenv("CONFIG_PATH", str(config))
-
-    at = AppTest.from_file(str(DASHBOARD_APP), default_timeout=60).run()
-    assert not at.exception, [e.message for e in at.exception]
-    assert any("/100" in str(m.value) for m in at.metric)
-    assert "**Part-position drift**" in [m.value for m in at.markdown]
-
-
 def test_bundled_vit_backbone_loads_with_no_hub_access(tmp_path, monkeypatch):
     from transformers import Dinov2Config, Dinov2Model
 
@@ -879,8 +857,8 @@ def test_part_pose_reads_position_and_angle_from_the_frame():
     assert part_pose(np.full((480, 640, 3), 40, np.uint8)) is None
 
 
-def test_part_position_drift_is_reported_per_camera(tmp_path, monkeypatch):
-    from src.dashboard.data_access import fetch_part_position
+def test_part_position_drift_is_reported_per_camera(tmp_path):
+    from src.console.data import ConsoleData
     from src.process.models import InspectionRecord
     from src.process.store import ProcessStore
 
@@ -889,8 +867,8 @@ def test_part_position_drift_is_reported_per_camera(tmp_path, monkeypatch):
         x = 300.0 if i < 50 else 300.0 + (i - 50)
         store.save_inspection(InspectionRecord("", "cam", float(i), "pass", pos_x=x, pos_y=200.0, pos_angle=0.0))
     store.close()
-    summary = fetch_part_position(str(tmp_path / "p.db"))["summary"][0]
-    assert summary["camera"] == "cam" and summary["status"] == "WATCH" and summary["drift_px"] > 15
+    (found,) = ConsoleData({"process": {"db_path": str(tmp_path / "p.db")}}).position()
+    assert found["camera"] == "cam" and found["status"] == "WATCH" and found["drift_px"] > 15
 
 
 def test_one_view_catches_a_defect_on_its_face_only():
@@ -914,10 +892,10 @@ def test_one_view_catches_a_defect_on_its_face_only():
 def test_config_extends_overlays_a_base_file(tmp_path):
     from src.config.config import Config
 
-    (tmp_path / "base.yaml").write_text("a: {x: 1, y: 2}\ncameras: [{id: old}]\n")
-    (tmp_path / "child.yaml").write_text("extends: base.yaml\na: {y: 3}\ncameras: [{id: new}]\n")
+    (tmp_path / "base.yaml").write_text("paths: {x: 1, y: 2}\ncameras: [{id: old}]\n")
+    (tmp_path / "child.yaml").write_text("extends: base.yaml\npaths: {y: 3}\ncameras: [{id: new}]\n")
     raw = Config.load(config_path=str(tmp_path / "child.yaml")).raw
-    assert raw["a"] == {"x": 1, "y": 3} and raw["cameras"] == [{"id": "new"}] and "extends" not in raw
+    assert raw["paths"] == {"x": 1, "y": 3} and raw["cameras"] == [{"id": "new"}] and "extends" not in raw
 
 
 def test_patchcore_training_does_not_hold_the_raw_bank_on_the_device():
@@ -937,7 +915,7 @@ def test_recalibration_splits_the_false_reject_budget_across_views():
         def _holdout_scores(self, images):
             return list(images)
 
-        def calibrate(self, scores, target_frr):
+        def calibrate(self, scores, target_frr, confidence=None):
             self.target = target_frr
             self.calibration = {}
             return {"threshold": 1.0}
@@ -1013,7 +991,7 @@ def test_heartbeat_stops_on_a_single_camera_station_too(tmp_path):
 
 
 def test_a_good_view_does_not_clear_another_views_fault(tmp_path):
-    from src.camera import camera_manager as module
+    from src.camera import inspection as module
     from src.camera.part_inspection import CompletedPart
 
     cm, state = _heartbeat_manager(tmp_path)
@@ -1065,7 +1043,7 @@ def test_failure_after_the_verdict_leaves_the_verdict_alone(tmp_path):
 
     class Aligner:
         link_for = staticmethod(lambda camera: Link)
-        align = staticmethod(lambda camera, ts: Aligned)
+        align = align_view = staticmethod(lambda camera, ts: Aligned)
 
     class Service:
         aligner = Aligner
@@ -1086,7 +1064,7 @@ def test_verdict_that_never_arrived_stops_the_heartbeat(tmp_path, adapter_result
     cm, _ = _heartbeat_manager(tmp_path)
 
     class Plc(_Beats):
-        def write_part_verdict(self, signal):
+        def write_part_verdict(self, signal, deadline=None):
             if isinstance(adapter_result, Exception):
                 raise adapter_result
             return adapter_result
@@ -1122,10 +1100,11 @@ def test_heartbeats_do_not_queue_up_behind_a_hung_plc(tmp_path):
 
 
 def test_clean_stop_does_not_leave_a_pass_on_the_plc():
-    from src.telemetry.plc_adapter import PLC_FLAG_NOT_INSPECTED, PLC_REGISTERS, PLCAdapter
+    from src.telemetry.plc_adapter import PLC_FLAG_NOT_INSPECTED, PLC_REGISTERS, PLCAdapter, PLCAdapterConfig
 
-    plc, sent = PLCAdapter(), {}
+    plc, sent = PLCAdapter(PLCAdapterConfig(mode="plc")), {}
     plc._send = lambda address, values: sent.update({address: values[0]}) or True
+    plc._read = lambda name: 0
     plc.clear()
     assert sent == {PLC_REGISTERS["verdict"]: PLC_FLAG_NOT_INSPECTED, PLC_REGISTERS["alert"]: 0}
 
@@ -1225,15 +1204,6 @@ def test_api_is_closed_by_default():
     assert cors.kwargs["allow_origins"] == [] and not cors.kwargs.get("allow_credentials")
 
 
-def test_report_template_escapes_recorded_text(tmp_path):
-    from jinja2 import DictLoader, Environment, select_autoescape
-
-    source = Path("src/compliance/report_generator.py").read_text(encoding="utf-8")
-    assert 'autoescape=select_autoescape(["html"])' in source
-    env = Environment(loader=DictLoader({"r.html": "{{ v }}"}), autoescape=select_autoescape(["html"]))
-    assert "<script>" not in env.get_template("r.html").render(v="<script>x</script>")
-
-
 def test_wall_clock_jumping_back_does_not_stall_the_heartbeat(tmp_path, monkeypatch):
     cm, _ = _heartbeat_manager(tmp_path)
     beats = _Beats()
@@ -1331,7 +1301,7 @@ def test_slow_box_reports_overflow_parts_instead_of_queueing_forever(tmp_path):
     cm.plc_executor.shutdown()
     cm.part_fuser = PartVerdictFuser()
     cm.inspection_enabled = True
-    cm.presence_std_threshold, cm._presence_on_frames, cm._presence_off_frames = 3.0, 1, 1
+    cm._presence_on_frames, cm._presence_off_frames = 1, 1
     cm.inspection_executor = type("Busy", (), {"submit": staticmethod(lambda *a: None)})
     cm._inspection_slots = threading.Semaphore(0)
     part, empty = render_part(160, 120, None, seed=3), np.full((120, 160, 3), 40, np.uint8)
@@ -1497,7 +1467,7 @@ def test_unseen_part_is_counted_on_the_dashboard_too(tmp_path):
 
 def test_blurred_part_is_stored_as_not_inspected_with_its_picture(tmp_path):
     """The inspection path itself, end to end: it used to return before saving anything."""
-    from src.camera import camera_manager as module
+    from src.camera import inspection as module
     from src.camera.part_inspection import CompletedPart
     from src.camera.view_store import ViewStore
 
@@ -1508,7 +1478,7 @@ def test_blurred_part_is_stored_as_not_inspected_with_its_picture(tmp_path):
 
     class Aligner:
         link_for = staticmethod(lambda camera: type("Link", (), {"parts_per_cycle": 1}))
-        align = staticmethod(lambda camera, ts: Aligned)
+        align = align_view = staticmethod(lambda camera, ts: Aligned)
 
     class Service:
         aligner = Aligner

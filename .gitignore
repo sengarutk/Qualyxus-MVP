@@ -1,5 +1,5 @@
 # Local Virtual Environments & Dependency Trees
-.venv/
+.venv*/
 venv/
 ENV/
 
@@ -42,3 +42,4 @@ __pycache__/
 /QUALYXUS_Pitch_deck_8min.*
 /QUALYXUS_Pitch_Deck_1517.*
 /old_decks/
+/.build/
