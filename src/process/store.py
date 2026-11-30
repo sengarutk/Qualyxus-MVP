@@ -137,10 +137,12 @@ class ProcessStore:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.executescript(_SCHEMA)
-        for column in ("pos_x REAL", "pos_y REAL", "pos_angle REAL", "cavity INTEGER NOT NULL DEFAULT 0"):
+        for column in ("pos_x REAL", "pos_y REAL", "pos_angle REAL", "cavity INTEGER NOT NULL DEFAULT 0", "part_code TEXT"):
             self._add_column("inspections", column)
         self._add_column("process_cycles", "complete INTEGER NOT NULL DEFAULT 1")
         self._add_column("model_registry", "machine_id TEXT")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_inspections_part_code ON inspections(part_code) "
+                           "WHERE part_code IS NOT NULL")
         self._conn.commit()
 
     def _add_column(self, table: str, definition: str) -> None:
@@ -295,17 +297,31 @@ class ProcessStore:
             """
             INSERT OR REPLACE INTO inspections (
                 inspection_id, camera_id, ts, verdict, defect_type, anomaly_score, event_id,
-                cycle_id, alignment_confidence, source, pos_x, pos_y, pos_angle, cavity
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                cycle_id, alignment_confidence, source, pos_x, pos_y, pos_angle, cavity, part_code
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.inspection_id, record.camera_id, float(record.ts), record.verdict,
                 record.defect_type, record.anomaly_score, record.event_id, record.cycle_id,
                 record.alignment_confidence, record.source, record.pos_x, record.pos_y, record.pos_angle,
-                record.cavity,
+                record.cavity, record.part_code,
             ),
         )
         return record
+
+    def part_code_seen(self, code: str, *, cycle_id: str | None, ts: float, within_s: float = 90 * 86400.0,
+                       same_part_s: float = 30.0) -> dict[str, Any] | None:
+        """An earlier part with this code: the same code on two parts breaks traceability."""
+        rows = self._query(
+            "SELECT cycle_id, ts FROM inspections WHERE part_code = ? AND ts >= ? ORDER BY ts DESC LIMIT 20",
+            (code, float(ts) - within_s))
+        for r in rows:
+            if cycle_id is not None and r["cycle_id"] == cycle_id:
+                continue                                   # another view of this very part
+            if cycle_id is None and r["cycle_id"] is None and abs(float(r["ts"]) - float(ts)) <= same_part_s:
+                continue
+            return {"cycle_id": r["cycle_id"], "ts": float(r["ts"])}
+        return None
 
     def link_counts(self, camera_id: str, cycle_ids: Iterable[str]) -> dict[str, int]:
         """Parts this camera has already linked to each cycle."""
@@ -386,14 +402,14 @@ class ProcessStore:
         required = sorted(set(required_cameras or []))
         rows = self._query(
             "SELECT i.inspection_id, i.cycle_id, i.cavity, i.camera_id, i.verdict, i.defect_type, i.source, i.ts, "
-            "i.alignment_confidence, c.machine_id FROM inspections i "
+            "i.alignment_confidence, i.part_code, c.machine_id FROM inspections i "
             "LEFT JOIN process_cycles c ON c.cycle_id = i.cycle_id WHERE i.ts BETWEEN ? AND ? ORDER BY i.ts",
             (ts_from, ts_to))
         parts: dict[Any, dict[str, Any]] = {}
         loose: dict[str, Any] | None = None     # the unlinked part still being grouped
         for r in rows:
             blank = {"cycle_id": r["cycle_id"], "cavity": r["cavity"], "ts": float(r["ts"]), "machine_id": r["machine_id"],
-                     "views": {}, "audit": None, "defect_types": [], "confidences": []}
+                     "views": {}, "audit": None, "defect_types": [], "confidences": [], "part_code": None}
             if r["cycle_id"]:
                 p = parts.setdefault((r["cycle_id"], r["cavity"]), blank)
             elif (len(required) > 1 and r["camera_id"] in required and loose is not None
@@ -413,6 +429,8 @@ class ProcessStore:
                     p["confidences"].append(float(r["alignment_confidence"]))
             if r["verdict"] == "fail" and r["defect_type"]:
                 p["defect_types"].append(r["defect_type"])
+            if r["part_code"] and not p["part_code"]:
+                p["part_code"] = r["part_code"]
         out = []
         for p in parts.values():
             missing = [c for c in required if c not in p["views"]]
@@ -427,7 +445,7 @@ class ProcessStore:
             out.append({"cycle_id": p["cycle_id"], "cavity": p["cavity"], "ts": p["ts"], "verdict": p["audit"] or vision,
                         "vision": vision, "views": p["views"], "machine_id": p["machine_id"],
                         "missing_views": missing, "audited": p["audit"] is not None, "confidences": p["confidences"],
-                        "defect_types": sorted(set(p["defect_types"]))})
+                        "defect_types": sorted(set(p["defect_types"])), "part_code": p["part_code"]})
         return out
 
     def vision_verdicts(self, cycle_ids: Iterable[str], *,

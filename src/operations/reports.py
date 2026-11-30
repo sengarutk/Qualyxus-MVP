@@ -200,10 +200,12 @@ def parts_csv(data, start: float, end: float) -> str:
                    key=lambda p: p["ts"])
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["time", "machine", "cycle_id", "cavity", "verdict", "defects", "audited", *[f"view_{c}" for c in data.cameras]])
+    w.writerow(["time", "machine", "cycle_id", "cavity", "part_code", "verdict", "defects", "audited",
+                *[f"view_{c}" for c in data.cameras]])
     for p in parts:
         w.writerow([_local(p["ts"]).isoformat(timespec="seconds"), p["machine_id"] or "", p["cycle_id"] or "",
-                    p["cavity"] if p["cavity"] is not None else "", p["verdict"], ";".join(p["defect_types"]),
+                    p["cavity"] if p["cavity"] is not None else "", p.get("part_code") or "", p["verdict"],
+                    ";".join(p["defect_types"]),
                     int(p["audited"]), *[p["views"].get(c, "") for c in data.cameras]])
     return out.getvalue()
 

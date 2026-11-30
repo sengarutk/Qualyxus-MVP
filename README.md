@@ -189,6 +189,14 @@ python -m src.inference.segmentation.train --data data/processed/active_recipe.y
 python -m src.inference.defect_typing --crops data/labels/defect_crops --out models/typing/<recipe>.joblib
 ```
 
+### Part codes
+
+A camera with `read_code: true` reads the part's own code (DataMatrix, QR, Code 128, EAN and
+more, with zxing-cpp) from the image it inspects; `inspection.part_code` sets the formats, the
+region to search (fast on 12 MP frames), the pattern a valid code has and whether a missing,
+invalid or repeated code rejects the part. The code is kept with the verdict, in the audit
+trail, the exports and what goes to the MES, and the console finds a part by its code.
+
 ### Reports and plant systems
 
 - **Shift report**: parts, first-pass yield, rejects by defect and view, hour by hour, process

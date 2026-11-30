@@ -107,7 +107,8 @@ class MesPusher:
         body = json.dumps({"schema": SCHEMA, "station": self.station, "sent": now, "parts": [
             {"key": part_key(p), "ts": p["ts"],
              "time": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(p["ts"])),
-             "machine": p["machine_id"], "cycle_id": p["cycle_id"], "cavity": p["cavity"], "verdict": p["verdict"],
+             "machine": p["machine_id"], "cycle_id": p["cycle_id"], "cavity": p["cavity"],
+             "part_code": p.get("part_code"), "verdict": p["verdict"],
              "defects": p["defect_types"], "views": p["views"], "audited": p["audited"]} for p in chunk]}).encode()
         try:
             code = self._post(body)

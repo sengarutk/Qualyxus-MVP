@@ -201,6 +201,12 @@ class CameraManager(CaptureMixin, DefectMixin, InspectionMixin, VerdictMixin):
         self._evidence_pending = 0
         self._model_views = {str(c.get("id")): str(c["model_view"]) for c in (self.raw_config.get("cameras") or [])
                              if c.get("model_view")}
+        # The camera(s) that read the part's own code (DataMatrix, QR, ...); see src/camera/part_code.py.
+        from src.camera.part_code import PartCodeReader
+
+        self._code_cameras = {str(c["id"]) for c in (self.raw_config.get("cameras") or [])
+                              if c.get("read_code") and c.get("id") is not None}
+        self.part_code_reader = PartCodeReader(inspection_cfg.get("part_code")) if self._code_cameras else None
         trigger_cfg = inspection_cfg.get("trigger") or {}
         self.trigger: PartTrigger | None = None
         self.trigger_source: TriggerSource | None = None

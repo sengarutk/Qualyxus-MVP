@@ -441,6 +441,7 @@ class ProcessIntelligenceService:
         source: str = "vision",
         alignment: AlignmentResult | None = None,
         position: tuple[float, float, float] | None = None,
+        part_code: str | None = None,
     ) -> InspectionRecord:
         if verdict not in (PASS, FAIL, NOT_INSPECTED):
             raise ValueError(f"verdict must be '{PASS}', '{FAIL}' or '{NOT_INSPECTED}', got {verdict!r}")
@@ -461,6 +462,7 @@ class ProcessIntelligenceService:
             pos_y=position[1] if position else None,
             pos_angle=position[2] if position else None,
             cavity=alignment.cavity,
+            part_code=part_code,
         ))
         if alignment.cycle_id and verdict != NOT_INSPECTED:   # an unjudged part teaches nothing
             with self._lock:

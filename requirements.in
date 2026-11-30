@@ -23,3 +23,4 @@ torch
 torchvision
 transformers
 uvicorn
+zxing-cpp<3.2    # 3.2 was released days ago; take the settled 3.1 line

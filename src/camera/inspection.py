@@ -240,6 +240,10 @@ class InspectionMixin:
             recipe = self._model_recipe(state.camera_id, self._recipe_for(state.camera_id, cycle_id))
             stack, shadow = self.stack_provider.get(recipe)
             judged, fault = self._judge_view(stack, part, batched)
+            code, code_problem = self._read_code(state.camera_id, frame, cycle_id, part.ts, fault)
+            if code_problem and self.part_code_reader.reject and not judged.failed:
+                # Traceability is part of the verdict here: a part that cannot be identified is rejected.
+                judged = PartJudgement(True, code_problem, None, None, anomaly=judged.anomaly)
             failed = judged.failed or bool(part.defect_event_ids)
             event_id = part.defect_event_ids[0] if part.defect_event_ids else None
             if failed and event_id is None:
@@ -264,14 +268,37 @@ class InspectionMixin:
             if follower is not None and fault is None and not failed:   # teach from cleanly seen parts only
                 self._in_background(lambda: follower.offer(recipe, frame, state.camera_id))
             self._audit_view(state, part, stack, judged, verdict, fault, recipe, cycle_id, event_id, image_sha,
-                             shadow_record)
-            self._record_view(state, part, service, alignment, judged, verdict, event_id)
+                             shadow_record, code, code_problem)
+            self._record_view(state, part, service, alignment, judged, verdict, event_id, code)
         except Exception as e:
             logger.error("[%s] Part inspection failed: %s", state.camera_id, e, exc_info=True)
             if not reported:
                 state.parts_not_inspected += 1
                 self._view_faults[state.camera_id] = True
                 self._report_view(state, part_key, PLC_FLAG_NOT_INSPECTED)
+
+    def _read_code(self, camera_id: str, frame, cycle_id: str | None, ts: float, fault: str | None):
+        """The part's code and, if it cannot identify the part, why. (None, None) for other cameras."""
+        reader = getattr(self, "part_code_reader", None)
+        if reader is None or camera_id not in getattr(self, "_code_cameras", ()) or fault:
+            return None, None
+        try:
+            code = reader.read(frame)
+        except Exception as e:
+            logger.error("[%s] Part code not read: %s", camera_id, e)
+            code = None
+        problem = reader.problem(code)
+        if problem is None and code is not None and self.process_service is not None:
+            seen = self.process_service.store.part_code_seen(code.text, cycle_id=cycle_id, ts=ts)
+            if seen is not None:
+                from src.camera.part_code import REPEATED_CODE
+
+                logger.error("[%s] Part code %s was already on another part (cycle %s)", camera_id, code.text,
+                             seen["cycle_id"])
+                problem = REPEATED_CODE
+        if problem:
+            self._code_problems = getattr(self, "_code_problems", 0) + 1
+        return code, problem
 
     @staticmethod
     def _judge_view(stack, part: CompletedPart, batched) -> tuple[PartJudgement, str | None]:
@@ -340,7 +367,7 @@ class InspectionMixin:
             return None
 
     def _audit_view(self, state, part, stack, judged, verdict, fault, recipe, cycle_id, event_id, image_sha,
-                    shadow_record) -> None:
+                    shadow_record, code=None, code_problem=None) -> None:
         if self.audit_log is None:
             return
         self.audit_log.append({
@@ -351,21 +378,24 @@ class InspectionMixin:
             "threshold": stack.anomaly.threshold if stack.anomaly is not None else None,
             "models": stack.versions, "image_sha256": image_sha, "event_id": event_id,
             "frame_event_ids": list(part.defect_event_ids or []),
+            **({"part_code": code.text if code else None, "part_code_format": code.format if code else None,
+                "part_code_problem": code_problem} if code or code_problem else {}),
             "shadow": None if shadow_record is None else {
                 "version": shadow_record["shadow_version"], "verdict": shadow_record["shadow_verdict"],
                 "score": shadow_record["shadow_score"]},
         })
 
-    def _record_view(self, state, part, service, alignment, judged, verdict, event_id) -> None:
+    def _record_view(self, state, part, service, alignment, judged, verdict, event_id, code=None) -> None:
+        text = code.text if code is not None else None
         if verdict == "not_inspected":
             state.parts_not_inspected += 1
             if service is not None:
-                service.record_inspection(state.camera_id, part.ts, NOT_INSPECTED, alignment=alignment)
+                service.record_inspection(state.camera_id, part.ts, NOT_INSPECTED, alignment=alignment, part_code=text)
             return
         if service is not None:
             service.record_inspection(
                 state.camera_id, part.ts, verdict, defect_type=judged.defect_type, anomaly_score=judged.normalized_score,
-                event_id=event_id, alignment=alignment, position=part_pose(part.best_frame))
+                event_id=event_id, alignment=alignment, position=part_pose(part.best_frame), part_code=text)
         state.parts_inspected += 1
         if verdict == "fail":
             state.parts_failed += 1

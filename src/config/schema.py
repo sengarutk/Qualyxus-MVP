@@ -27,7 +27,7 @@ _CAMERA = {
     **_keys("""id enabled source mock_inference mock_event_every independent_logs fps width height frame_queue_size
                event_queue_size jpeg_quality reconnect_delay save_every buffer_size raw_dir defect_dir recipe
                required_view synthetic_scene synthetic_fail_after_frames part_dwell_s view_index n_views
-               inject_defect_every model_view"""),
+               inject_defect_every model_view read_code"""),
     "presence": _keys("min_contrast min_area reference"),
     "process_link": _LINK,
 }
@@ -50,6 +50,7 @@ SCHEMA: dict[str, Any] = {
         **_MODELS,
         "recipes": {"*": _MODELS},
         "shadow": _keys("enabled"),
+        "part_code": _keys("formats roi pattern reject"),
         "presence": _keys("min_contrast min_area reference"),
         "trigger": _keys("enabled frames delay_s poll_s"),
         "health": _keys("window drift_ratio expected_reject_rate request_retrain"),

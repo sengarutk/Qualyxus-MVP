@@ -173,12 +173,22 @@ class ConsoleData:
             "cycle_id": cycle_id, "cavity": cavity, "machine": cycle.machine_id, "sequence": cycle.sequence,
             "ts": cycle.end_ts, "verdict": summary["verdict"] if summary else "unknown",
             "defects": summary["defect_types"] if summary else [], "views": views,
+            "part_code": summary.get("part_code") if summary else None,
             "link_confidence": round(float(np.mean(confidences)), 3) if confidences else None,
             "setpoints": cycle.setpoints, "scalars": cycle.scalars,
             "risk": dict(prediction[0]) if prediction else None,
             "deviations": self._deviations(features, cycle) if cycle.complete else [], "curves": self._curves(cycle),
             "audit": self._audit_for(cycle_id),
         }
+
+    def find_code(self, code: str) -> dict[str, Any] | None:
+        """The part carrying this code: what traceability is for."""
+        if self.store is None or not code.strip():
+            return None
+        rows = self.store._query("SELECT cycle_id, cavity, ts FROM inspections WHERE part_code = ? ORDER BY ts DESC LIMIT 5",
+                                 (code.strip()[:200],))
+        hits = [{"key": f"{r['cycle_id']}#{r['cavity'] or 0}" if r["cycle_id"] else None, "ts": float(r["ts"])} for r in rows]
+        return {"code": code.strip(), "parts": list({h["key"]: h for h in hits}.values()), "repeated": len({h["key"] for h in hits}) > 1}
 
     def _deviations(self, features: dict[str, float], cycle) -> list[dict[str, Any]]:
         if cycle.end_ts < self.store.baseline_start(cycle.machine_id):
@@ -567,6 +577,13 @@ class ConsoleData:
             out.append({"level": "warning", "title": "Results not reaching the MES",
                         "text": f"{mes.get('backlog', 0)} parts waiting ({mes.get('last_error', 'no answer')}). "
                                 "None are lost: they are sent when it answers."})
+        readers = [str(c["id"]) for c in self.cfg.get("cameras") or [] if c.get("read_code") and c.get("enabled", True)]
+        judged = [p for p in parts[-30:] if p["verdict"] in ("pass", "fail") and any(r in p["views"] for r in readers)]
+        unread = sum(not p.get("part_code") for p in judged)
+        if readers and unread >= 3:
+            out.append({"level": "warning", "title": "Part codes not read",
+                        "text": f"{unread} of the last {len(judged)} parts had no readable code. Check the code's "
+                                "position, the lighting and the marking."})
         learning = _read_json(self.learning_path)
         if learning.get("escapes"):
             out.append({"level": "critical", "title": "Defects the model passed",
